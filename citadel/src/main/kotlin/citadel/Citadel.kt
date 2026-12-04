@@ -175,7 +175,8 @@ enum class PasswordStrength(val memoryKiB: Int, val iterations: Int, val paralle
  * и хеш-функции. Подробности — в SPEC.md.
  */
 object Citadel {
-    private const val MAX_ARGON_KIB = 1 shl 22 // 4 ГиБ: защита от «бомбы» в заголовке
+    /** Верхняя граница памяти Argon2 по умолчанию: 4 ГиБ. */
+    const val MAX_ARGON_KIB = 1 shl 22
     private const val MAX_ARGON_T = 64
 
     /** Создаёт новый набор ключей. Classic McEliece генерируется дольше остальных (до десятков секунд). */
@@ -220,7 +221,8 @@ object Citadel {
     /** Открыть «медовый» замок. Никогда не сообщает о неверном пароле — сверьте отпечаток. */
     @JvmStatic
     @Throws(CitadelException::class)
-    fun honeyUnlock(data: ByteArray, password: CharArray): SecretKeys {
+    @JvmOverloads
+    fun honeyUnlock(data: ByteArray, password: CharArray, maxMemoryKiB: Int = MAX_ARGON_KIB): SecretKeys {
         val r = Format.open(data, Format.HONEY_SEED)
         val mem = r.u32()
         val t = r.u32()
@@ -228,9 +230,7 @@ object Citadel {
         val salt = r.raw(32)
         val body = r.raw(Seeds.SIZE)
         r.end()
-        if (mem !in 8L..MAX_ARGON_KIB.toLong() || t !in 1L..MAX_ARGON_T.toLong() || p !in 1..16) {
-            throw CitadelException("Повреждённые данные: недопустимые параметры Argon2")
-        }
+        checkArgon(mem, t, p, maxMemoryKiB)
         val mask = honeyMask(password, salt, mem.toInt(), t.toInt(), p)
         val seed = ByteArray(Seeds.SIZE) { (body[it].toInt() xor mask[it].toInt()).toByte() }
         mask.fill(0)
@@ -373,7 +373,12 @@ object Citadel {
     @JvmStatic
     @Throws(CitadelException::class)
     @JvmOverloads
-    fun decryptWithPassword(data: ByteArray, password: CharArray, pepper: ByteArray? = null): ByteArray {
+    fun decryptWithPassword(
+        data: ByteArray,
+        password: CharArray,
+        pepper: ByteArray? = null,
+        maxMemoryKiB: Int = MAX_ARGON_KIB,
+    ): ByteArray {
         val r = Format.open(data, Format.PASSWORD)
         val mem = r.u32()
         val t = r.u32()
@@ -383,9 +388,7 @@ object Citadel {
         val aad = data.copyOfRange(0, r.position)
         val sealed = r.bytes()
         r.end()
-        if (mem !in 8L..MAX_ARGON_KIB.toLong() || t !in 1L..MAX_ARGON_T.toLong() || p !in 1..16) {
-            throw CitadelException("Повреждённые данные: недопустимые параметры Argon2")
-        }
+        checkArgon(mem, t, p, maxMemoryKiB)
         if (pepperUsed == 1 && pepper == null) throw CitadelException("Файл зашифрован с дополнительным секретом (pepper)")
         if (pepperUsed == 0 && pepper != null) throw CitadelException("Файл зашифрован без дополнительного секрета")
         val master = argon2(password, salt, pepper, mem.toInt(), t.toInt(), p)
@@ -397,6 +400,22 @@ object Citadel {
             master.fill(0)
         }
     }
+
+    /**
+     * Проверка параметров Argon2 из заголовка: подделанный заголовок не должен заставить
+     * занять больше памяти, чем разрешено (maxMemoryKiB — например, 256 МиБ на телефоне).
+     */
+    internal fun checkArgon(mem: Long, t: Long, p: Int, maxMemoryKiB: Int) {
+        if (mem !in 8L..MAX_ARGON_KIB.toLong() || t !in 1L..MAX_ARGON_T.toLong() || p !in 1..16) {
+            throw CitadelException("Повреждённые данные: недопустимые параметры Argon2")
+        }
+        if (mem > maxMemoryKiB) {
+            throw CitadelException("Файл требует ${mem / 1024} МиБ памяти для пароля — больше разрешённых ${maxMemoryKiB / 1024} МиБ")
+        }
+    }
+
+    internal fun passwordKey(password: CharArray, salt: ByteArray, pepper: ByteArray?, memKiB: Int, t: Int, p: Int) =
+        argon2(password, salt, pepper, memKiB, t, p)
 
     private fun argon2(password: CharArray, salt: ByteArray, pepper: ByteArray?, memKiB: Int, t: Int, p: Int): ByteArray {
         val pw = String(password).toByteArray(Charsets.UTF_8)
@@ -420,9 +439,22 @@ object Citadel {
     /** Отдельная подпись данных (файл .sig): Ed25519 + ML-DSA-87 + SLH-DSA-256f. */
     @JvmStatic
     @Throws(CitadelException::class)
-    fun sign(data: ByteArray, signer: SecretKeys): ByteArray {
+    fun sign(data: ByteArray, signer: SecretKeys): ByteArray = signHash(Prim.sha3(512, data), signer)
+
+    /** Подпись файла любого размера: данные читаются потоком. Подпись та же, что у sign(байты). */
+    @JvmStatic
+    @Throws(CitadelException::class, java.io.IOException::class)
+    fun sign(data: java.io.InputStream, signer: SecretKeys): ByteArray = signHash(CitadelStream.sha3_512(data), signer)
+
+    /** Проверка подписи файла любого размера (поток). */
+    @JvmStatic
+    @Throws(java.io.IOException::class)
+    fun verify(data: java.io.InputStream, signature: ByteArray, signer: PublicKeys): Boolean =
+        verifyHash(CitadelStream.sha3_512(data), signature, signer)
+
+    private fun signHash(dataHash: ByteArray, signer: SecretKeys): ByteArray {
         val fp = signer.publicKeys.fingerprint
-        val digest = detachedDigest(fp, data)
+        val digest = detachedDigest(fp, dataHash)
         val o = Format.header(Format.SIGNATURE).raw(fp).u8(HybridSig.ALL.size)
         for (s in HybridSig.ALL) o.u8(s.id).bytes(s.sign(signer.sig.getValue(s), digest))
         return o.toByteArray()
@@ -431,18 +463,21 @@ object Citadel {
     /** true, только если ключ совпадает и верны все три подписи. */
     @JvmStatic
     @Throws(CitadelException::class)
-    fun verify(data: ByteArray, signature: ByteArray, signer: PublicKeys): Boolean = try {
+    fun verify(data: ByteArray, signature: ByteArray, signer: PublicKeys): Boolean =
+        verifyHash(Prim.sha3(512, data), signature, signer)
+
+    private fun verifyHash(dataHash: ByteArray, signature: ByteArray, signer: PublicKeys): Boolean = try {
         val r = Format.open(signature, Format.SIGNATURE)
         val fp = r.raw(32)
         val sigs = readSignatures(r)
         r.end()
-        Prim.ctEquals(fp, signer.fingerprint) && verifyAll(signer.sig, detachedDigest(fp, data), sigs)
+        Prim.ctEquals(fp, signer.fingerprint) && verifyAll(signer.sig, detachedDigest(fp, dataHash), sigs)
     } catch (e: CitadelException) {
         false
     }
 
-    private fun detachedDigest(fp: ByteArray, data: ByteArray) =
-        Prim.sha3(512, Prim.lp(Prim.utf8("Citadel-v1/detached-signature"), fp, Prim.sha3(512, data)))
+    private fun detachedDigest(fp: ByteArray, dataHash: ByteArray) =
+        Prim.sha3(512, Prim.lp(Prim.utf8("Citadel-v1/detached-signature"), fp, dataHash))
 
     private fun readSignatures(r: In): Map<Sig, ByteArray> {
         val m = LinkedHashMap<Sig, ByteArray>()

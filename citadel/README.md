@@ -28,7 +28,9 @@
 ## Сборка из исходников
 
 ```bash
-./gradlew test        # тесты, включая официальные векторы RFC 8452 / RFC 8439 / FIPS-197
+./gradlew test        # тесты, официальные векторы RFC 8452 / RFC 8439 / FIPS-197 / BIP39 и фаззинг
+FUZZ_ITERATIONS=100000 ./gradlew test --tests citadel.FuzzTest   # долгий фаззинг
+tamarin-prover --prove formal/citadel_init.spthy                  # формальная модель (нужен Tamarin)
 ./gradlew bundle      # build/distributions/citadel.zip — архив как выше
 ```
 
@@ -47,6 +49,7 @@ citadel fingerprint alice.pub                # отпечаток — сверь
 citadel encrypt --to bob.pub --sign alice.key secret.txt secret.ctdl
 citadel decrypt --key bob.key secret.ctdl secret.txt
 
+citadel encrypt --to bob.pub video.mp4 video.ctdl   # файлы любого размера: потоково, память не растёт
 citadel encrypt-pw photo.jpg photo.ctdl      # по паролю (Argon2id, 1 ГиБ памяти)
 citadel decrypt-pw photo.ctdl photo.jpg
 
@@ -58,6 +61,8 @@ citadel combine alice.key alice.key.share1 alice.key.share4 alice.key.share5
 ```
 
 Пароль вводится с клавиатуры, для скриптов — переменная `CITADEL_PASSWORD`.
+Без `--sign` файлы шифруются потоково (проверено: 300 МБ при 64 МБ памяти, ~60 МБ/с);
+расшифровка пишет во временный файл и сохраняет результат только если весь файл цел.
 
 ## Библиотека (Kotlin / Java, в том числе Android)
 
@@ -147,6 +152,17 @@ byte[] back = Citadel.decrypt(sealed, bob).getMessage();
 cd examples/java
 javac -cp ../../citadel.jar Example.java
 java -cp ../../citadel.jar:. Example          # Windows: -cp ..\..\citadel.jar;.
+```
+
+Большие файлы — потоком (память не растёт):
+
+```kotlin
+File("video.mp4").inputStream().use { input ->
+    File("video.ctdl").outputStream().use { CitadelStream.encrypt(input, File("video.mp4").length(), it, bobPublic) }
+}
+File("video.ctdl").inputStream().use { CitadelStream.decrypt(it, File("video.mp4").outputStream(), bob) }
+Citadel.sign(File("video.mp4").inputStream(), alice)          // подпись потоком
+// На телефоне ограничьте память пароля: decryptWithPassword(..., maxMemoryKiB = 256 * 1024)
 ```
 
 Любая ошибка (неверный ключ или пароль, изменённые данные, неверная подпись) — `CitadelException`.

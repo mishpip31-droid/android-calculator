@@ -88,6 +88,7 @@ val prepareBundle = tasks.register<Copy>("prepareBundle") {
     from("dist") { filePermissions { unix("rwxr-xr-x") } }
     from("README.md", "SPEC.md")
     from("examples") { into("examples") }
+    from("formal") { into("formal") }
     doLast {
         val dir = bundleDir.get().asFile
         val files = dir.walkTopDown().filter { it.isFile && it.name != "SHA256SUMS.txt" }.sortedBy { it.path }

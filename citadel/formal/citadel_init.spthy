@@ -1,0 +1,159 @@
+/*
+ * Цитадель: формальная модель начала переписки (Session.start / Session.accept)
+ * для доказателя Tamarin (https://tamarin-prover.com).
+ *
+ * Что моделируется:
+ *  - у получателя B четыре независимых KEM-ключа (X25519, ML-KEM-1024, FrodoKEM, McEliece)
+ *    и три ключа подписи; у отправителя A — тоже;
+ *  - KEM абстрагирован как шифрование свежего секрета на открытый ключ;
+ *  - набор предварительных ключей B: подписанный ключ spk и одноразовый opk,
+ *    подписанные всеми тремя подписями B; opk уничтожается при приёме;
+ *  - ключ K0 — хеш всех шести секретов и всех шести шифротекстов (склейка «комбайнер»);
+ *  - A подписывает заголовок тремя подписями, подписи лежат внутри шифра.
+ *
+ * Противник (Долев—Яо) управляет сетью и может украсть любой ключ по отдельности.
+ *
+ * Запуск:  tamarin-prover --prove citadel_init.spthy
+ */
+
+theory Citadel_Session_Init
+begin
+
+builtins: asymmetric-encryption, symmetric-encryption, signing, hashing
+
+functions: kdf/1
+
+/* ---------- Регистрация участника: 4 KEM-ключа и 3 ключа подписи ---------- */
+
+rule Register:
+    [ Fr(~k1), Fr(~k2), Fr(~k3), Fr(~k4), Fr(~s1), Fr(~s2), Fr(~s3) ]
+  --[ OnlyOnce($A) ]->
+    [ !Ltk($A, ~k1, ~k2, ~k3, ~k4, ~s1, ~s2, ~s3)
+    , !Pk($A, pk(~k1), pk(~k2), pk(~k3), pk(~k4), pk(~s1), pk(~s2), pk(~s3))
+    , Out(<$A, pk(~k1), pk(~k2), pk(~k3), pk(~k4), pk(~s1), pk(~s2), pk(~s3)>)
+    ]
+
+/* Кража каждого ключа — отдельно. */
+rule Reveal_Kem1: [ !Ltk(A, k1, k2, k3, k4, s1, s2, s3) ] --[ RevKem1(A) ]-> [ Out(k1) ]
+rule Reveal_Kem2: [ !Ltk(A, k1, k2, k3, k4, s1, s2, s3) ] --[ RevKem2(A) ]-> [ Out(k2) ]
+rule Reveal_Kem3: [ !Ltk(A, k1, k2, k3, k4, s1, s2, s3) ] --[ RevKem3(A) ]-> [ Out(k3) ]
+rule Reveal_Kem4: [ !Ltk(A, k1, k2, k3, k4, s1, s2, s3) ] --[ RevKem4(A) ]-> [ Out(k4) ]
+rule Reveal_Sig1: [ !Ltk(A, k1, k2, k3, k4, s1, s2, s3) ] --[ RevSig1(A) ]-> [ Out(s1) ]
+rule Reveal_Sig2: [ !Ltk(A, k1, k2, k3, k4, s1, s2, s3) ] --[ RevSig2(A) ]-> [ Out(s2) ]
+rule Reveal_Sig3: [ !Ltk(A, k1, k2, k3, k4, s1, s2, s3) ] --[ RevSig3(A) ]-> [ Out(s3) ]
+
+/* ---------- Предварительные ключи B ---------- */
+
+rule Publish_Prekeys:
+  let body = <'bundle', $B, pk(~spk), pk(~opk)>
+  in
+    [ !Ltk($B, k1, k2, k3, k4, s1, s2, s3), Fr(~spk), Fr(~opk) ]
+  --[ Published($B, ~spk, ~opk) ]->
+    [ !Spk($B, ~spk)
+    , Opk($B, ~opk)                      /* линейный факт: исчезает при использовании */
+    , Out(<body, sign(body, s1), sign(body, s2), sign(body, s3)>)
+    ]
+
+rule Reveal_Spk: [ !Spk(B, spk) ] --[ RevSpk(B, spk) ]-> [ Out(spk) ]
+
+/* Одноразовый ключ можно украсть, только пока он не использован. */
+rule Reveal_Opk: [ Opk(B, opk) ] --[ RevOpk(B, opk) ]-> [ Opk(B, opk), Out(opk) ]
+
+/* ---------- A начинает переписку с B ---------- */
+
+rule Alice_Start:
+  let
+    body = <'bundle', $B, spkpub, opkpub>
+    c1 = aenc(~x1, pk1B)
+    c2 = aenc(~x2, pk2B)
+    c3 = aenc(~x3, pk3B)
+    c4 = aenc(~x4, pk4B)
+    c5 = aenc(~x5, spkpub)
+    c6 = aenc(~x6, opkpub)
+    hdr = <c1, c2, c3, c4, c5, c6>
+    k0 = kdf(<~x1, ~x2, ~x3, ~x4, ~x5, ~x6, hdr, $B>)
+    tbs = <'init', hdr>
+  in
+    [ !Ltk($A, a1, a2, a3, a4, as1, as2, as3)
+    , !Pk($B, pk1B, pk2B, pk3B, pk4B, ps1B, ps2B, ps3B)
+    , In(<body, g1, g2, g3>)
+    , Fr(~x1), Fr(~x2), Fr(~x3), Fr(~x4), Fr(~x5), Fr(~x6), Fr(~m)
+    ]
+  --[ Eq(verify(g1, body, ps1B), true)      /* набор подписан всеми тремя ключами B */
+    , Eq(verify(g2, body, ps2B), true)
+    , Eq(verify(g3, body, ps3B), true)
+    , AliceSent($A, $B, k0, ~m)
+    , Neq($A, $B)
+    ]->
+    [ Out(<hdr, senc(<$A, sign(tbs, as1), sign(tbs, as2), sign(tbs, as3), ~m>, k0)>) ]
+
+/* ---------- B принимает первое сообщение ---------- */
+
+rule Bob_Accept:
+  let
+    hdr = <aenc(x1, pk(k1)), aenc(x2, pk(k2)), aenc(x3, pk(k3)), aenc(x4, pk(k4)),
+           aenc(x5, pk(~spk)), aenc(x6, pk(~opk))>
+    k0 = kdf(<x1, x2, x3, x4, x5, x6, hdr, $B>)
+    tbs = <'init', hdr>
+  in
+    [ !Ltk($B, k1, k2, k3, k4, s1, s2, s3)
+    , !Spk($B, ~spk)
+    , Opk($B, ~opk)                          /* потребляется — одноразовый ключ уничтожен */
+    , !Pk(A, pa1, pa2, pa3, pa4, psa1, psa2, psa3)
+    , In(<hdr, senc(<A, g1, g2, g3, m>, k0)>)
+    ]
+  --[ Eq(verify(g1, tbs, psa1), true)        /* все три подписи отправителя */
+    , Eq(verify(g2, tbs, psa2), true)
+    , Eq(verify(g3, tbs, psa3), true)
+    , BobAccept($B, A, k0, m, ~spk, ~opk)
+    ]->
+    [ ]
+
+/* ---------- Ограничения ---------- */
+
+restriction Equality:
+  "All x y #i. Eq(x, y) @ #i ==> x = y"
+
+restriction Inequality:
+  "All x #i. Neq(x, x) @ #i ==> F"
+
+restriction OnlyOnce:
+  "All A #i #j. OnlyOnce(A) @ #i & OnlyOnce(A) @ #j ==> #i = #j"
+
+/* ---------- Свойства ---------- */
+
+/* Модель рабочая: честная переписка возможна без единой кражи. */
+lemma executable:
+  exists-trace
+  "Ex A B k m spk opk #i #j.
+      AliceSent(A, B, k, m) @ #i & BobAccept(B, A, k, m, spk, opk) @ #j
+    & not (Ex X #r. RevKem1(X) @ #r) & not (Ex X #r. RevKem2(X) @ #r)
+    & not (Ex X #r. RevKem3(X) @ #r) & not (Ex X #r. RevKem4(X) @ #r)
+    & not (Ex X #r. RevSig1(X) @ #r) & not (Ex X #r. RevSig2(X) @ #r)
+    & not (Ex X #r. RevSig3(X) @ #r)
+    & not (Ex X s #r. RevSpk(X, s) @ #r) & not (Ex X o #r. RevOpk(X, o) @ #r)"
+
+/*
+ * Секретность ключа первого сообщения. Противник узнаёт K0, только если
+ *  (а) украл ВСЕ ЧЕТЫРЕ KEM-ключа B, и spk, и opk — причём opk до приёма (потом он уничтожен), или
+ *  (б) сам выдал себя за отправителя, украв ВСЕ ТРИ ключа подписи A.
+ * Это и есть «стойко, пока цел хотя бы один замок» + прямая секретность первого сообщения.
+ */
+lemma init_key_secrecy:
+  "All A B k m spk opk #i #j.
+      BobAccept(B, A, k, m, spk, opk) @ #i & K(k) @ #j
+    ==>
+      ( (Ex #a #b #c #d #e #f.
+            RevKem1(B) @ #a & RevKem2(B) @ #b & RevKem3(B) @ #c & RevKem4(B) @ #d
+          & RevSpk(B, spk) @ #e & RevOpk(B, opk) @ #f & #f < #i)
+      | (Ex #x #y #z. RevSig1(A) @ #x & RevSig2(A) @ #y & RevSig3(A) @ #z) )"
+
+/* Подлинность отправителя: B принял «от A» — значит A действительно отправила это сообщение B. */
+lemma initiator_authentication:
+  "All A B k m spk opk #i.
+      BobAccept(B, A, k, m, spk, opk) @ #i
+    ==>
+      (Ex #j. AliceSent(A, B, k, m) @ #j & #j < #i)
+    | (Ex #x #y #z. RevSig1(A) @ #x & RevSig2(A) @ #y & RevSig3(A) @ #z)"
+
+end

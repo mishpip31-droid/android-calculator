@@ -114,12 +114,27 @@ private fun run(argv: List<String>) {
             val (inp, out) = a.pos(2)
             val to = PublicKeys.decode(read(a.need("to")))
             val sender = a.opt("sign")?.let { loadSecret(it) }
-            write(out, Citadel.encrypt(read(inp), to, sender))
+            if (sender == null) {
+                // Потоково: файл любого размера при постоянном расходе памяти.
+                val f = existing(inp)
+                streamTo(out) { o -> f.inputStream().buffered().use { CitadelStream.encrypt(it, f.length(), o, to) } }
+            } else {
+                if (existing(inp).length() > MAX_IN_MEMORY) {
+                    throw CitadelException("С --sign файл до 256 МБ; большие файлы шифруйте без --sign и подписывайте отдельно (sign)")
+                }
+                write(out, Citadel.encrypt(read(inp), to, sender))
+            }
             println("Зашифровано для ключа ${to.fingerprintText}" + if (sender != null) " и подписано" else "")
         }
         "decrypt" -> {
             val (inp, out) = a.pos(2)
             val me = loadSecret(a.need("key"))
+            if (typeOf(inp) == Format.STREAM_SEALED) {
+                streamTo(out) { o -> existing(inp).inputStream().buffered().use { CitadelStream.decrypt(it, o, me) } }
+                println("Расшифровано: $out")
+                println("Файл не подписан внутри; подлинность проверяйте отдельной подписью (verify).")
+                return
+            }
             val d = Citadel.decrypt(read(inp), me)
             write(out, d.message)
             println("Расшифровано: $out")
@@ -134,21 +149,28 @@ private fun run(argv: List<String>) {
             val (inp, out) = a.pos(2)
             val pw = password("Пароль: ", confirm = true)
             val strength = if (a.has("mobile")) PasswordStrength.MOBILE else PasswordStrength.STRONG
-            write(out, Citadel.encryptWithPassword(read(inp), pw, strength = strength))
+            val f = existing(inp)
+            streamTo(out) { o ->
+                f.inputStream().buffered().use { CitadelStream.encryptWithPassword(it, f.length(), o, pw, strength = strength) }
+            }
             pw.fill(' ')
             println("Зашифровано по паролю: $out")
         }
         "decrypt-pw" -> {
             val (inp, out) = a.pos(2)
             val pw = password("Пароль: ", confirm = false)
-            write(out, Citadel.decryptWithPassword(read(inp), pw))
+            if (typeOf(inp) == Format.STREAM_PASSWORD) {
+                streamTo(out) { o -> existing(inp).inputStream().buffered().use { CitadelStream.decryptWithPassword(it, o, pw) } }
+            } else {
+                write(out, Citadel.decryptWithPassword(read(inp), pw))
+            }
             pw.fill(' ')
             println("Расшифровано: $out")
         }
         "sign" -> {
             val (f) = a.pos(1)
             val me = loadSecret(a.need("key"))
-            write("$f.sig", Citadel.sign(read(f), me))
+            write("$f.sig", existing(f).inputStream().buffered().use { Citadel.sign(it, me) })
             println("Подпись: $f.sig")
         }
         "verify" -> {
@@ -156,7 +178,8 @@ private fun run(argv: List<String>) {
             if (files.size !in 1..2) throw UsageException("Укажите файл и (необязательно) подпись")
             val sigFile = files.getOrElse(1) { "${files[0]}.sig" }
             val pub = PublicKeys.decode(read(a.need("pub")))
-            if (Citadel.verify(read(files[0]), read(sigFile), pub)) {
+            val ok = existing(files[0]).inputStream().buffered().use { Citadel.verify(it, read(sigFile), pub) }
+            if (ok) {
                 println("ПОДПИСЬ ВЕРНА: ключ ${pub.fingerprintText}")
             } else {
                 println("ПОДПИСЬ НЕВЕРНА")
@@ -177,9 +200,10 @@ private fun run(argv: List<String>) {
         }
         "info" -> {
             val (f) = a.pos(1)
-            val data = read(f)
-            println(Citadel.describe(data))
-            if (Format.peekType(data) == Format.PUBLIC_KEY) println(PublicKeys.decode(data).fingerprintText)
+            // Только заголовок: файл может быть любого размера.
+            val type = typeOf(f)
+            println(Format.typeName(type))
+            if (type == Format.PUBLIC_KEY) println(PublicKeys.decode(read(f)).fingerprintText)
         }
         else -> throw UsageException("Неизвестная команда: ${argv[0]}")
     }
@@ -271,6 +295,34 @@ private fun password(prompt: String, confirm: Boolean): CharArray {
         if (pw.size < 12) System.err.println("Внимание: пароль короче 12 символов — лучше фраза из нескольких слов.")
     }
     return pw
+}
+
+private const val MAX_IN_MEMORY = 256L shl 20
+
+private fun existing(path: String): File {
+    val f = File(path)
+    if (!f.isFile) throw CitadelException("Нет файла: $path")
+    return f
+}
+
+private fun typeOf(path: String): Int {
+    val head = existing(path).inputStream().use { it.readNBytes(6) }
+    return Format.peekType(head)
+}
+
+/** Пишет во временный файл и переименовывает только при успехе — недорасшифрованный файл не останется. */
+private fun streamTo(path: String, block: (java.io.OutputStream) -> Unit) {
+    val target = File(path)
+    val tmp = File(target.absoluteFile.parentFile, ".${target.name}.citadel-tmp")
+    try {
+        tmp.outputStream().buffered().use(block)
+        java.nio.file.Files.move(
+            tmp.toPath(), target.toPath(),
+            java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+        )
+    } finally {
+        tmp.delete()
+    }
 }
 
 private fun read(path: String): ByteArray {

@@ -68,6 +68,8 @@ internal object Format {
     const val SEALED = 1
     const val PASSWORD = 2
     const val SIGNATURE = 3
+    const val STREAM_SEALED = 4
+    const val STREAM_PASSWORD = 5
     const val PUBLIC_KEY = 10
     const val SECRET_KEY = 11
     const val SEED_KEY = 12
@@ -103,6 +105,8 @@ internal object Format {
         SEALED -> "зашифрованное сообщение (по открытому ключу)"
         PASSWORD -> "зашифрованное сообщение (по паролю)"
         SIGNATURE -> "подпись"
+        STREAM_SEALED -> "зашифрованный файл (по открытому ключу, потоковый)"
+        STREAM_PASSWORD -> "зашифрованный файл (по паролю, потоковый)"
         PUBLIC_KEY -> "открытый ключ"
         SECRET_KEY -> "секретный ключ"
         SEED_KEY -> "секретный ключ (зерно)"
