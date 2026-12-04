@@ -143,3 +143,9 @@ https://github.com/mishpip31-droid/android-calculator/releases/latest/download/c
 | `Shopping.kt`, `ShoppingRepository.kt`, `Shopping*Activity.kt` | Списки покупок |
 | `MainActivity.kt` | Экран и привязка кнопок |
 | `res/layout/activity_main.xml` | Разметка экрана и клавиатуры |
+
+## Цитадель
+
+В папке [`citadel/`](citadel/) — отдельная библиотека гибридного постквантового шифрования
+(не связана с калькулятором). Описание — [citadel/README.md](citadel/README.md),
+спецификация — [citadel/SPEC.md](citadel/SPEC.md).

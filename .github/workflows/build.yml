@@ -2,7 +2,13 @@ name: Build APK
 
 on:
   push:
+    # Изменения только в Цитадели не выпускают новую версию калькулятора.
+    paths-ignore:
+      - "citadel/**"
+      - ".github/workflows/citadel.yml"
   pull_request:
+    paths-ignore:
+      - "citadel/**"
   workflow_dispatch:
 
 permissions:
