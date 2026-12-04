@@ -6,6 +6,7 @@ on:
     paths-ignore:
       - "citadel/**"
       - ".github/workflows/citadel.yml"
+      - ".github/workflows/citadel-formal.yml"
   pull_request:
     paths-ignore:
       - "citadel/**"

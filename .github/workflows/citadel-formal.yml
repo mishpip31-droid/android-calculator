@@ -1,0 +1,52 @@
+name: Citadel formal proof (Tamarin)
+
+on:
+  push:
+    paths:
+      - "citadel/formal/**"
+      - ".github/workflows/citadel-formal.yml"
+  pull_request:
+    paths:
+      - "citadel/formal/**"
+  workflow_dispatch:
+
+jobs:
+  prove:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      TAMARIN_VERSION: "1.10.0"
+      # Контрольная сумма официального архива: другой файл — проверка остановится.
+      TAMARIN_SHA256: "538fe055b65f419aac4710015948f0e6a2253d2f61958c136e2d2bd67981028c"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Maude
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq maude
+
+      - name: Download Tamarin (official release, pinned checksum)
+        run: |
+          curl -sSL -o tamarin.tgz \
+            "https://github.com/tamarin-prover/tamarin-prover/releases/download/${TAMARIN_VERSION}/tamarin-prover-${TAMARIN_VERSION}-linux64-ubuntu.tar.gz"
+          echo "${TAMARIN_SHA256}  tamarin.tgz" | sha256sum -c -
+          tar xzf tamarin.tgz
+          ./tamarin-prover --version | head -3
+
+      - name: Prove lemmas
+        run: |
+          ./tamarin-prover --prove citadel/formal/citadel_init.spthy +RTS -N -RTS 2>&1 | tee proof.log
+          echo "----- summary -----"
+          sed -n '/summary of summaries/,$p' proof.log
+          if grep -Eq "falsified|analysis incomplete|syntax error|unexpected|Error" proof.log; then
+            echo "::error::Есть недоказанные леммы или ошибка в модели"
+            exit 1
+          fi
+          for lemma in executable init_key_secrecy initiator_authentication; do
+            grep -Eq "^ *${lemma} \(.*\): verified" proof.log || { echo "::error::Лемма ${lemma} не доказана"; exit 1; }
+          done
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tamarin-proof
+          path: proof.log
