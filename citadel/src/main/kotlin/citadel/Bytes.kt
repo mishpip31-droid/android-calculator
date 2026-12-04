@@ -70,6 +70,8 @@ internal object Format {
     const val SIGNATURE = 3
     const val PUBLIC_KEY = 10
     const val SECRET_KEY = 11
+    const val SEED_KEY = 12
+    const val HONEY_SEED = 13
     const val SHARE = 20
     const val SESSION_INIT = 30
     const val SESSION_MESSAGE = 31
@@ -101,6 +103,8 @@ internal object Format {
         SIGNATURE -> "подпись"
         PUBLIC_KEY -> "открытый ключ"
         SECRET_KEY -> "секретный ключ"
+        SEED_KEY -> "секретный ключ (зерно)"
+        HONEY_SEED -> "секретный ключ под медовым замком"
         SHARE -> "часть ключа (Шамир)"
         SESSION_INIT -> "первое сообщение переписки"
         SESSION_MESSAGE -> "сообщение переписки"

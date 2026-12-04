@@ -14,13 +14,18 @@ fun main() {
     val alice = Citadel.generateKeys()
     val bob = Citadel.generateKeys()
 
+    // Все ключи выводятся из 32-байтного зерна: 24 слова на бумаге — полная резервная копия.
+    val words = bob.recoveryWords()
+    println("24 слова Боба: ${words.take(3).joinToString(" ")} …")
+    println("Восстановление по словам: ${Citadel.keysFromWords(words.joinToString(" ")).publicKeys.fingerprintText == bob.publicKeys.fingerprintText}")
+
     // Открытый ключ можно отдавать кому угодно; отпечаток сверяйте с владельцем лично.
     File("bob.pub").writeBytes(bob.publicKeys.encoded)
     println("Отпечаток Боба: ${bob.publicKeys.fingerprintText}")
 
     // Секретный ключ храните только под паролем.
     val password = "длинная фраза-пароль из нескольких слов".toCharArray()
-    File("bob.key").writeBytes(Citadel.encryptWithPassword(bob.encoded, password))
+    File("bob.key").writeBytes(Citadel.encryptWithPassword(bob.compactEncoded, password)) // 38 байт под паролем
 
     // 2. Алиса шифрует и подписывает сообщение для Боба.
     val bobPublic = PublicKeys.decode(File("bob.pub").readBytes())

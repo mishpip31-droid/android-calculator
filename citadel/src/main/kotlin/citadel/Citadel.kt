@@ -95,7 +95,23 @@ class SecretKeys internal constructor(
     val publicKeys: PublicKeys,
     internal val kem: Map<Kem, AsymmetricKeyParameter>,
     internal val sig: Map<Sig, AsymmetricKeyParameter>,
+    internal val seed: ByteArray? = null,
 ) {
+    /** Ключи выведены из зерна: их можно сохранить в 32 байта и записать 24 словами. */
+    val hasSeed: Boolean get() = seed != null
+
+    /**
+     * Компактный секретный ключ: только зерно (32 байта вместо ~1 МБ).
+     * При загрузке все ключи выводятся заново (1–3 с). Хранить только под паролем.
+     */
+    val compactEncoded: ByteArray
+        get() = Format.header(Format.SEED_KEY).raw(seed ?: throw CitadelException("Ключи созданы не из зерна")).toByteArray()
+
+    /** 24 слова для записи на бумагу — полная резервная копия всех ключей. */
+    @Throws(CitadelException::class)
+    fun recoveryWords(): List<String> = Mnemonic.encode(seed ?: throw CitadelException("Ключи созданы не из зерна"))
+
+    /** Полный секретный ключ (~1,1 МБ), не требует повторного вывода. */
     val encoded: ByteArray
         get() {
             val o = Format.header(Format.SECRET_KEY).bytes(publicKeys.encoded)
@@ -110,6 +126,10 @@ class SecretKeys internal constructor(
         @JvmStatic
     @Throws(CitadelException::class)
         fun decode(data: ByteArray): SecretKeys {
+            if (Format.peekType(data) == Format.SEED_KEY) {
+                val sr = Format.open(data, Format.SEED_KEY)
+                return Seeds.keysFrom(sr.raw(Seeds.SIZE)).also { sr.end() }
+            }
             val r = Format.open(data, Format.SECRET_KEY)
             val pub = PublicKeys.decode(r.bytes())
             val kem = LinkedHashMap<Kem, AsymmetricKeyParameter>()
@@ -161,22 +181,65 @@ object Citadel {
     /** Создаёт новый набор ключей. Classic McEliece генерируется дольше остальных (до десятков секунд). */
     @JvmStatic
     @Throws(CitadelException::class)
-    fun generateKeys(): SecretKeys {
-        val kemPub = LinkedHashMap<Kem, AsymmetricKeyParameter>()
-        val kemPriv = LinkedHashMap<Kem, AsymmetricKeyParameter>()
-        for (k in HybridKem.ALL) {
-            val kp = k.generate()
-            kemPub[k] = kp.public
-            kemPriv[k] = kp.private
+    fun generateKeys(): SecretKeys = Seeds.keysFrom(Prim.random(Seeds.SIZE))
+
+    /** Те же ключи из 32-байтного зерна. */
+    @JvmStatic
+    @Throws(CitadelException::class)
+    fun keysFromSeed(seed: ByteArray): SecretKeys = Seeds.keysFrom(seed)
+
+    /** Восстановить все ключи по 24 словам. */
+    @JvmStatic
+    @Throws(CitadelException::class)
+    fun keysFromWords(words: String): SecretKeys = Seeds.keysFrom(Mnemonic.decode(words))
+
+    // ---------- Медовое шифрование ключа ----------
+
+    /**
+     * «Медовый» замок для зерна: при неверном пароле ошибки НЕТ — получается другое,
+     * правдоподобное зерно и другие ключи. Перебирающий пароли не видит, когда угадал,
+     * а каждая попытка стоит Argon2id + полный вывод ключей.
+     * Узнать свой ключ можно только по отпечатку — запомните его начало.
+     * Ограничение: если у взломщика есть ваш открытый ключ, он может сравнивать отпечатки.
+     */
+    @JvmStatic
+    @JvmOverloads
+    @Throws(CitadelException::class)
+    fun honeyLock(keys: SecretKeys, password: CharArray, strength: PasswordStrength = PasswordStrength.STRONG): ByteArray {
+        val seed = keys.seed ?: throw CitadelException("Ключи созданы не из зерна")
+        val salt = Prim.random(32)
+        val header = Format.header(Format.HONEY_SEED)
+            .u32(strength.memoryKiB.toLong()).u32(strength.iterations.toLong()).u8(strength.parallelism)
+            .raw(salt).toByteArray()
+        val mask = honeyMask(password, salt, strength.memoryKiB, strength.iterations, strength.parallelism)
+        val body = ByteArray(Seeds.SIZE) { (seed[it].toInt() xor mask[it].toInt()).toByte() }
+        mask.fill(0)
+        return header + body
+    }
+
+    /** Открыть «медовый» замок. Никогда не сообщает о неверном пароле — сверьте отпечаток. */
+    @JvmStatic
+    @Throws(CitadelException::class)
+    fun honeyUnlock(data: ByteArray, password: CharArray): SecretKeys {
+        val r = Format.open(data, Format.HONEY_SEED)
+        val mem = r.u32()
+        val t = r.u32()
+        val p = r.u8()
+        val salt = r.raw(32)
+        val body = r.raw(Seeds.SIZE)
+        r.end()
+        if (mem !in 8L..MAX_ARGON_KIB.toLong() || t !in 1L..MAX_ARGON_T.toLong() || p !in 1..16) {
+            throw CitadelException("Повреждённые данные: недопустимые параметры Argon2")
         }
-        val sigPub = LinkedHashMap<Sig, AsymmetricKeyParameter>()
-        val sigPriv = LinkedHashMap<Sig, AsymmetricKeyParameter>()
-        for (s in HybridSig.ALL) {
-            val kp = s.generate()
-            sigPub[s] = kp.public
-            sigPriv[s] = kp.private
-        }
-        return SecretKeys(PublicKeys(kemPub, sigPub), kemPriv, sigPriv)
+        val mask = honeyMask(password, salt, mem.toInt(), t.toInt(), p)
+        val seed = ByteArray(Seeds.SIZE) { (body[it].toInt() xor mask[it].toInt()).toByte() }
+        mask.fill(0)
+        return Seeds.keysFrom(seed).also { seed.fill(0) }
+    }
+
+    private fun honeyMask(password: CharArray, salt: ByteArray, mem: Int, t: Int, p: Int): ByteArray {
+        val k = argon2(password, salt, null, mem, t, p)
+        return Prim.dualKdf(k, salt, "honey-seed", Seeds.SIZE).also { k.fill(0) }
     }
 
     // ---------- Шифрование по открытому ключу ----------

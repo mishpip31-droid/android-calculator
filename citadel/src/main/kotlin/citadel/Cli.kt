@@ -6,7 +6,12 @@ import kotlin.system.exitProcess
 private const val USAGE = """Цитадель 1.0 — гибридное постквантовое шифрование.
 
 Ключи:
-  citadel keygen ИМЯ [--no-password]       создать ИМЯ.pub (открытый) и ИМЯ.key (секретный, под паролем)
+  citadel keygen ИМЯ [--words] [--honey] [--no-password]
+                                           создать ИМЯ.pub (открытый) и ИМЯ.key (секретный, 32 байта под паролем)
+                                           --words  сразу показать 24 слова для резервной копии
+                                           --honey  «медовый» замок: неверный пароль не выдаёт ошибку
+  citadel words МОЙ.key                    показать 24 слова (запишите на бумагу)
+  citadel restore ИМЯ [--honey]            восстановить ключи по 24 словам
   citadel fingerprint ИМЯ.pub              показать отпечаток ключа (сверьте с владельцем)
 
 Шифрование по ключу:
@@ -83,7 +88,7 @@ private class Args(list: List<String>) {
     }
 
     companion object {
-        val FLAGS = setOf("no-password", "mobile")
+        val FLAGS = setOf("no-password", "mobile", "words", "honey")
     }
 }
 
@@ -95,6 +100,12 @@ private fun run(argv: List<String>) {
     val a = Args(argv.drop(1))
     when (argv[0]) {
         "keygen" -> keygen(a)
+        "words" -> {
+            val (f) = a.pos(1)
+            val keys = loadSecret(f)
+            printWords(keys)
+        }
+        "restore" -> restore(a)
         "fingerprint" -> {
             val (f) = a.pos(1)
             println(PublicKeys.decode(read(f)).fingerprintText)
@@ -180,21 +191,66 @@ private fun keygen(a: Args) {
     println("Создаю ключи: X25519, ML-KEM-1024, FrodoKEM-1344, Classic McEliece, Ed25519, ML-DSA-87, SLH-DSA-256f…")
     val t0 = System.currentTimeMillis()
     val keys = Citadel.generateKeys()
-    val secret = keys.encoded
-    val stored = if (pw != null) Citadel.encryptWithPassword(secret, pw).also { secret.fill(0) } else secret
+    saveKeys(name, keys, pw, a.has("honey"))
+    println("Готово за ${(System.currentTimeMillis() - t0) / 1000.0} с.")
+    if (a.has("words")) printWords(keys) else println("Резервная копия на бумаге: citadel words $name.key")
+}
+
+private fun saveKeys(name: String, keys: SecretKeys, pw: CharArray?, honey: Boolean) {
+    val stored = when {
+        pw == null -> keys.compactEncoded
+        honey -> Citadel.honeyLock(keys, pw)
+        else -> Citadel.encryptWithPassword(keys.compactEncoded, pw)
+    }
     pw?.fill(' ')
     write("$name.pub", keys.publicKeys.encoded)
     write("$name.key", stored)
-    println("Готово за ${(System.currentTimeMillis() - t0) / 1000.0} с.")
     println("Открытый ключ:  $name.pub — можно отдавать кому угодно")
-    println("Секретный ключ: $name.key — " + if (pw != null) "зашифрован паролем" else "НЕ зашифрован, храните надёжно!")
+    println(
+        "Секретный ключ: $name.key — " + when {
+            pw == null -> "НЕ зашифрован, храните надёжно!"
+            honey -> "под медовым замком: неверный пароль не выдаст ошибку, а даст чужие ключи"
+            else -> "зашифрован паролем"
+        },
+    )
     println("Отпечаток: ${keys.publicKeys.fingerprintText}")
+    if (honey) println("Запомните начало отпечатка (${keys.publicKeys.fingerprintText.take(9)}) — по нему вы узнаете свой ключ.")
+}
+
+private fun printWords(keys: SecretKeys) {
+    val w = keys.recoveryWords()
+    println()
+    println("24 СЛОВА — ПОЛНАЯ КОПИЯ ВСЕХ КЛЮЧЕЙ. Запишите на бумагу, никому не показывайте, не фотографируйте:")
+    w.chunked(6).forEachIndexed { row, ws ->
+        println(ws.mapIndexed { i, x -> "%2d. %-9s".format(row * 6 + i + 1, x) }.joinToString(" "))
+    }
+    println()
+}
+
+private fun restore(a: Args) {
+    val (name) = a.pos(1)
+    val phrase = System.getenv("CITADEL_WORDS") ?: run {
+        val console = System.console() ?: throw CitadelException("Нет терминала: задайте CITADEL_WORDS")
+        println("Введите 24 слова через пробел:")
+        console.readLine() ?: throw CitadelException("Слова не введены")
+    }
+    println("Восстанавливаю ключи…")
+    val keys = Citadel.keysFromWords(phrase)
+    val pw = if (a.has("no-password")) null else password("Новый пароль для секретного ключа: ", confirm = true)
+    saveKeys(name, keys, pw, a.has("honey"))
 }
 
 private fun loadSecret(path: String): SecretKeys {
     val data = read(path)
     return when (Format.peekType(data)) {
-        Format.SECRET_KEY -> SecretKeys.decode(data)
+        Format.SECRET_KEY, Format.SEED_KEY -> SecretKeys.decode(data)
+        Format.HONEY_SEED -> {
+            val pw = password("Пароль от $path: ", confirm = false)
+            Citadel.honeyUnlock(data, pw).also {
+                pw.fill(' ')
+                System.err.println("Ключ с отпечатком ${it.publicKeys.fingerprintText.take(19)}… — убедитесь, что это ваш.")
+            }
+        }
         Format.PASSWORD -> {
             val pw = password("Пароль от $path: ", confirm = false)
             SecretKeys.decode(Citadel.decryptWithPassword(data, pw)).also { pw.fill(' ') }

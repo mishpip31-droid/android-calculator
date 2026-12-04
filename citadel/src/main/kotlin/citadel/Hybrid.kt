@@ -55,16 +55,16 @@ internal enum class Kem(val id: Int, val title: String) {
     MCELIECE_6688128(4, "Classic McEliece 6688128 (коды Гоппы)"),
     ;
 
-    fun generate(): AsymmetricCipherKeyPair = when (this) {
-        X25519 -> X25519KeyPairGenerator().apply { init(X25519KeyGenerationParameters(Prim.rng)) }.generateKeyPair()
+    fun generate(rnd: java.security.SecureRandom = Prim.rng): AsymmetricCipherKeyPair = when (this) {
+        X25519 -> X25519KeyPairGenerator().apply { init(X25519KeyGenerationParameters(rnd)) }.generateKeyPair()
         ML_KEM_1024 -> MLKEMKeyPairGenerator().apply {
-            init(MLKEMKeyGenerationParameters(Prim.rng, MLKEMParameters.ml_kem_1024))
+            init(MLKEMKeyGenerationParameters(rnd, MLKEMParameters.ml_kem_1024))
         }.generateKeyPair()
         FRODO_1344 -> FrodoKeyPairGenerator().apply {
-            init(FrodoKeyGenerationParameters(Prim.rng, FrodoParameters.frodokem1344shake))
+            init(FrodoKeyGenerationParameters(rnd, FrodoParameters.frodokem1344shake))
         }.generateKeyPair()
         MCELIECE_6688128 -> CMCEKeyPairGenerator().apply {
-            init(CMCEKeyGenerationParameters(Prim.rng, CMCEParameters.mceliece6688128r3))
+            init(CMCEKeyGenerationParameters(rnd, CMCEParameters.mceliece6688128r3))
         }.generateKeyPair()
     }
 
@@ -137,13 +137,13 @@ internal enum class Sig(val id: Int, val title: String) {
     SLH_DSA_256F(3, "SLH-DSA-SHA2-256f (только хеш-функции, FIPS 205)"),
     ;
 
-    fun generate(): AsymmetricCipherKeyPair = when (this) {
-        ED25519 -> Ed25519KeyPairGenerator().apply { init(Ed25519KeyGenerationParameters(Prim.rng)) }.generateKeyPair()
+    fun generate(rnd: java.security.SecureRandom = Prim.rng): AsymmetricCipherKeyPair = when (this) {
+        ED25519 -> Ed25519KeyPairGenerator().apply { init(Ed25519KeyGenerationParameters(rnd)) }.generateKeyPair()
         ML_DSA_87 -> MLDSAKeyPairGenerator().apply {
-            init(MLDSAKeyGenerationParameters(Prim.rng, MLDSAParameters.ml_dsa_87))
+            init(MLDSAKeyGenerationParameters(rnd, MLDSAParameters.ml_dsa_87))
         }.generateKeyPair()
         SLH_DSA_256F -> SLHDSAKeyPairGenerator().apply {
-            init(SLHDSAKeyGenerationParameters(Prim.rng, SLHDSAParameters.sha2_256f))
+            init(SLHDSAKeyGenerationParameters(rnd, SLHDSAParameters.sha2_256f))
         }.generateKeyPair()
     }
 

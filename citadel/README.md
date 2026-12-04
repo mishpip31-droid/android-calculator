@@ -37,7 +37,11 @@
 ```bash
 ./citadel --help                             # Windows: citadel --help
 
-citadel keygen alice                         # alice.pub (отдать людям) + alice.key (под паролем)
+citadel keygen alice --words                 # alice.pub (отдать людям) + alice.key (164 байта, под паролем)
+                                             # и 24 слова — запишите на бумагу
+citadel words alice.key                      # показать 24 слова позже
+citadel restore alice                        # восстановить все ключи по 24 словам
+citadel keygen alice --honey                 # «медовый» замок: неверный пароль не выдаёт ошибку
 citadel fingerprint alice.pub                # отпечаток — сверьте с владельцем лично
 
 citadel encrypt --to bob.pub --sign alice.key secret.txt secret.ctdl
@@ -72,6 +76,10 @@ Kotlin (полный пример — `examples/kotlin/Example.kt`):
 
 ```kotlin
 val bob = Citadel.generateKeys()                       // SecretKeys
+bob.recoveryWords()                                    // 24 слова — бумажная копия всех ключей
+Citadel.keysFromWords("still math horror …")           // те же ключи по словам
+bob.compactEncoded                                     // 38 байт вместо ~1 МБ (хранить под паролем)
+Citadel.honeyLock(bob, password)                       // медовый замок: неверный пароль → чужие ключи
 val pub: PublicKeys = bob.publicKeys                   // pub.encoded — отдать отправителю
 
 val sealed = Citadel.encrypt("привет".toByteArray(), pub, sender = alice)
@@ -134,6 +142,7 @@ java -cp ../../citadel.jar:. Example          # Windows: -cp ..\..\citadel.jar;.
 | | |
 |---|---|
 | Открытый ключ | ~1 МБ (из-за Classic McEliece) |
+| Секретный ключ | 38 байт (зерно), 164 байта под паролем, или 24 слова на бумаге |
 | Зашифрованное сообщение | +~24 КБ к данным, с подписью +~83 КБ |
 | Отдельная подпись | ~55 КБ |
 | Сообщение переписки | текст + ~3,5 КБ |
