@@ -22,11 +22,18 @@ jobs:
       TAMARIN_VERSION: "1.10.0"
       # Контрольная сумма официального архива: другой файл — проверка остановится.
       TAMARIN_SHA256: "538fe055b65f419aac4710015948f0e6a2253d2f61958c136e2d2bd67981028c"
+      # Maude 3.5 — версия, официально поддерживаемая Tamarin 1.10.0.
+      MAUDE_SHA256: "e74cb8cf91b2d8b45440b54ef037180b581279358facf49f656e5b126eb7d1d3"
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Maude
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq maude
+      - name: Install Maude 3.5 (official release, pinned checksum)
+        run: |
+          curl -sSL -o maude.zip "https://github.com/maude-lang/Maude/releases/download/Maude3.5/Maude-3.5-linux-x86_64.zip"
+          echo "${MAUDE_SHA256}  maude.zip" | sha256sum -c -
+          mkdir -p "$HOME/maude" && unzip -q maude.zip -d "$HOME/maude" && chmod +x "$HOME/maude/maude"
+          echo "$HOME/maude" >> "$GITHUB_PATH"
+          echo "MAUDE_LIB=$HOME/maude" >> "$GITHUB_ENV"
 
       - name: Download Tamarin (official release, pinned checksum)
         run: |
@@ -39,15 +46,21 @@ jobs:
       - name: Prove ${{ matrix.lemma }}
         run: |
           set +e
-          timeout 20m ./tamarin-prover --prove=${{ matrix.lemma }} citadel/formal/citadel_init.spthy +RTS -N -RTS > proof.log 2>&1
+          maude --version
+          timeout 20m ./tamarin-prover --prove=${{ matrix.lemma }} --derivcheck-timeout=300 \
+            citadel/formal/citadel_init.spthy +RTS -N -RTS > proof.log 2>&1
           code=$?
           set -e
           echo "----- summary -----"
           sed -n '/summary of summaries/,$p' proof.log
           tail -40 proof.log
           if [ $code -eq 124 ]; then echo "::error::${{ matrix.lemma }}: не уложилось в 20 минут"; exit 1; fi
-          if grep -Eq "falsified|analysis incomplete" proof.log; then echo "::error::${{ matrix.lemma }} не доказана"; exit 1; fi
-          grep -Eq "^ *${{ matrix.lemma }} \(.*\): verified" proof.log || { echo "::error::${{ matrix.lemma }}: нет результата (код $code)"; exit 1; }
+          # Смотрим только строку своей леммы (остальные в этом прогоне не запускались).
+          line=$(grep -E "^ *${{ matrix.lemma }} \(" proof.log | tail -1)
+          echo "Результат: $line"
+          if grep -q "wellformedness check failed" proof.log; then echo "::error::модель не прошла проверку корректности"; exit 1; fi
+          if grep -q "unsupported version" proof.log; then echo "::error::неподдерживаемая версия Maude"; exit 1; fi
+          echo "$line" | grep -q ": verified" || { echo "::error::${{ matrix.lemma }} не доказана (код $code)"; exit 1; }
 
       - uses: actions/upload-artifact@v4
         if: always()
