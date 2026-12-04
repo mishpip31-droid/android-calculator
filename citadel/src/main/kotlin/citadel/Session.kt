@@ -1,69 +1,90 @@
 package citadel
 
-import org.bouncycastle.crypto.params.AsymmetricKeyParameter
-
-/**
- * Защищённая переписка с постоянной сменой ключей («храповик», как в Signal, но с замками Цитадели).
- *
- * * Первое сообщение — полный гибрид из четырёх KEM на ключ получателя + три подписи отправителя.
- * * Каждое сообщение шифруется своим ключом, который сразу уничтожается (прямая секретность).
- * * При каждой смене направления — новый обмен ключами X25519 + ML-KEM-1024, результат
- *   подмешивается в корневой ключ: после кражи состояния защита восстанавливается сама.
- * * Корневой ключ — цепочка от начального секрета из четырёх замков: чтобы прочитать
- *   переписку, их по-прежнему нужно сломать все.
- * * Потерянные и переставленные сообщения расшифровываются; повтор отвергается;
- *   испорченное сообщение не меняет состояние.
- *
- * Состояние содержит секреты: храните [encoded] только зашифрованным (encryptWithPassword).
- */
 /** Начало переписки: сессия и пакет, который нужно отправить собеседнику. */
 class SessionStart(val session: Session, val packet: ByteArray)
 
 /** Принятое первое сообщение: сессия, текст и отправитель (сверьте sender.isFrom(его ключ)). */
 class SessionAccepted(val session: Session, val message: ByteArray, val sender: Signer)
 
-class Session private constructor(
-    /** Идентификатор переписки (16 байт). */
-    val id: ByteArray,
-    /** Отпечаток собеседника: сверьте с его ключом (Signer.isFrom / PublicKeys.fingerprint). */
-    val peerFingerprint: ByteArray,
-    private var root: ByteArray,
-    private var sendChain: ByteArray?,
-    private var sendN: Long,
-    private var prevSendN: Long,
-    private var sendHeader: RatchetHeader,
-    private val myRatchets: MutableList<RatchetPair>,
-    private var peerRatchet: ByteArray?,
-    private var recvChain: ByteArray?,
-    private var recvN: Long,
-    private val skipped: LinkedHashMap<String, ByteArray>,
-) {
-    /** Наша текущая ратчет-пара и то, что передаётся в заголовке. */
-    private class RatchetHeader(val pub: ByteArray, val ct: ByteArray, val target: ByteArray)
+/**
+ * Защищённая переписка с постоянной сменой ключей («храповик», как в Signal, но с замками Цитадели).
+ *
+ * * Первое сообщение — полный гибрид из четырёх KEM на ключ получателя (+ предварительные ключи)
+ *   и три подписи отправителя.
+ * * Каждое сообщение шифруется своим ключом, который сразу уничтожается (прямая секретность).
+ * * При каждой смене направления — новый обмен X25519 + ML-KEM-1024, результат подмешивается
+ *   в корневой ключ: после кражи состояния защита восстанавливается сама.
+ * * Заголовки зашифрованы ключами, которые тоже меняются; все заголовки одного размера,
+ *   текст выравнивается блоками по 256 байт; в открытом виде нет ни номера переписки,
+ *   ни отпечатков — посторонний видит только «какой-то шифротекст».
+ * * Потерянные и переставленные сообщения расшифровываются; повтор отвергается;
+ *   испорченное сообщение не меняет состояние.
+ *
+ * Состояние содержит секреты: храните [encoded] только зашифрованным (encryptWithPassword).
+ */
+class Session private constructor(private var st: State) {
+    /** Идентификатор переписки (16 байт, для приложения; в сообщениях не передаётся). */
+    val id: ByteArray get() = st.id
 
-    private class RatchetPair(val pub: ByteArray, val priv: ByteArray) {
+    /** Отпечаток собеседника: сверьте с его ключом. */
+    val peerFingerprint: ByteArray get() = st.peerFp
+
+    val peerFingerprintText: String get() = fingerprintText(st.peerFp)
+
+    private class Pair2(val pub: ByteArray, val priv: ByteArray) {
         val id: ByteArray get() = Prim.sha3(256, pub)
     }
 
-    val peerFingerprintText: String get() = fingerprintText(peerFingerprint)
+    private class Outgoing(val pub: ByteArray, val ct: ByteArray, val target: ByteArray)
+
+    /** Всё состояние — одним объектом, чтобы расшифровка была транзакционной (копия → проверка → замена). */
+    private class State(
+        val id: ByteArray,
+        val peerFp: ByteArray,
+        var root: ByteArray,
+        var sendChain: ByteArray?,
+        var sendN: Long,
+        var prevSendN: Long,
+        var outgoing: Outgoing,
+        var sendHK: ByteArray?,
+        var nextSendHK: ByteArray,
+        val mine: MutableList<Pair2>,
+        var peerRatchet: ByteArray?,
+        var recvChain: ByteArray?,
+        var recvN: Long,
+        var recvHK: ByteArray?,
+        var nextRecvHK: ByteArray,
+        /** Пропущенные ключи сообщений: "hex(ключ заголовка):номер" → ключ сообщения. */
+        val skipped: LinkedHashMap<String, ByteArray>,
+    ) {
+        fun copy() = State(
+            id, peerFp, root.copyOf(), sendChain?.copyOf(), sendN, prevSendN, outgoing,
+            sendHK?.copyOf(), nextSendHK.copyOf(),
+            mine.map { Pair2(it.pub, it.priv.copyOf()) }.toMutableList(),
+            peerRatchet, recvChain?.copyOf(), recvN, recvHK?.copyOf(), nextRecvHK.copyOf(),
+            LinkedHashMap(skipped.mapValues { it.value.copyOf() }),
+        )
+    }
 
     /** Шифрует очередное сообщение. */
     @Throws(CitadelException::class)
     fun encrypt(message: ByteArray): ByteArray {
-        val ck = sendChain ?: throw CitadelException("Сессия ещё не готова к отправке")
-        val n = sendN
+        val s = st
+        val ck = s.sendChain ?: throw CitadelException("Сессия ещё не готова к отправке")
+        val hk = s.sendHK ?: throw CitadelException("Сессия ещё не готова к отправке")
+        val n = s.sendN
         val (mk, next) = chainStep(ck)
-        val salt = Prim.random(32)
-        val header = Format.header(Format.SESSION_MESSAGE).raw(id)
-            .bytes(sendHeader.pub).bytes(sendHeader.ct).raw(sendHeader.target)
-            .u32(prevSendN).u32(n).raw(salt)
-            .toByteArray()
-        val sealed = Payload.seal(mk, salt, header, message)
+        val payloadSalt = Prim.random(32)
+        val headerPlain = Out().bytes(s.outgoing.pub).bytes(s.outgoing.ct).raw(s.outgoing.target)
+            .u32(s.prevSendN).u32(n).raw(payloadSalt).toByteArray()
+        val encHeader = sealHeader(hk, headerPlain)
+        val aad = Prim.lp(PREFIX, encHeader)
+        val sealed = Payload.seal(mk, payloadSalt, aad, blockPad(message, BLOCK))
         mk.fill(0)
         ck.fill(0)
-        sendChain = next
-        sendN = n + 1
-        return Out().raw(header).bytes(sealed).toByteArray()
+        s.sendChain = next
+        s.sendN = n + 1
+        return Out().raw(PREFIX).bytes(encHeader).bytes(sealed).toByteArray()
     }
 
     /**
@@ -73,143 +94,52 @@ class Session private constructor(
     @Throws(CitadelException::class)
     fun decrypt(packet: ByteArray): ByteArray {
         val r = Format.open(packet, Format.SESSION_MESSAGE)
-        val sid = r.raw(16)
-        if (!Prim.ctEquals(sid, id)) throw CitadelException("Сообщение из другой переписки")
-        val ratchetPub = r.bytes()
-        val ct = r.bytes()
-        val target = r.raw(32)
-        val pn = r.u32()
-        val n = r.u32()
-        val salt = r.raw(32)
-        val header = packet.copyOfRange(0, r.position)
+        val encHeader = r.bytes()
         val sealed = r.bytes()
         r.end()
 
-        // Работаем с копией состояния: применяем изменения только после успешной расшифровки.
-        val work = copy()
-        val mk = work.messageKey(ratchetPub, ct, target, pn, n)
+        val w = st.copy()
+        val mk = messageKey(w, encHeader)
+        val aad = Prim.lp(PREFIX, encHeader)
         val plain = try {
-            Payload.open(mk, salt, header, sealed)
+            blockUnpad(Payload.open(mk.first, mk.second, aad, sealed))
         } finally {
-            mk.fill(0)
+            mk.first.fill(0)
         }
-        commit(work)
+        st = w
         return plain
     }
 
     /** Состояние для сохранения. Содержит секреты — храните только зашифрованным. */
     val encoded: ByteArray
         get() {
-            val o = Format.header(Format.SESSION_STATE).raw(id).raw(peerFingerprint).bytes(root)
-            o.bytes(sendChain ?: ByteArray(0)).u32(sendN).u32(prevSendN)
-            o.bytes(sendHeader.pub).bytes(sendHeader.ct).raw(sendHeader.target)
-            o.u8(myRatchets.size)
-            for (p in myRatchets) o.bytes(p.pub).bytes(p.priv)
-            o.bytes(peerRatchet ?: ByteArray(0)).bytes(recvChain ?: ByteArray(0)).u32(recvN)
-            o.u32(skipped.size.toLong())
-            for ((k, v) in skipped) o.bytes(Prim.utf8(k)).bytes(v)
+            val s = st
+            val o = Format.header(Format.SESSION_STATE).raw(s.id).raw(s.peerFp).bytes(s.root)
+            o.bytes(s.sendChain ?: ByteArray(0)).u32(s.sendN).u32(s.prevSendN)
+            o.bytes(s.outgoing.pub).bytes(s.outgoing.ct).raw(s.outgoing.target)
+            o.bytes(s.sendHK ?: ByteArray(0)).bytes(s.nextSendHK)
+            o.u8(s.mine.size)
+            for (p in s.mine) o.bytes(p.pub).bytes(p.priv)
+            o.bytes(s.peerRatchet ?: ByteArray(0)).bytes(s.recvChain ?: ByteArray(0)).u32(s.recvN)
+            o.bytes(s.recvHK ?: ByteArray(0)).bytes(s.nextRecvHK)
+            o.u32(s.skipped.size.toLong())
+            for ((k, v) in s.skipped) o.bytes(Prim.utf8(k)).bytes(v)
             return o.toByteArray()
         }
-
-    // ---------- Внутреннее устройство ----------
-
-    private fun messageKey(ratchetPub: ByteArray, ct: ByteArray, target: ByteArray, pn: Long, n: Long): ByteArray {
-        skipped.remove(skipKey(ratchetPub, n))?.let { return it }
-
-        val current = peerRatchet
-        if (current == null || !Prim.ctEquals(Prim.sha3(256, ratchetPub), Prim.sha3(256, current))) {
-            // Новая цепочка собеседника: досохраняем ключи старой и делаем шаг храповика.
-            if (ct.isEmpty()) throw CitadelException("Повреждённое сообщение: нет обмена ключами")
-            if (current != null && recvChain != null) skipUntil(current, pn)
-            ratchetStep(ratchetPub, ct, target)
-        }
-        skipUntil(ratchetPub, n)
-        val ck = recvChain ?: throw CitadelException("Повреждённое сообщение")
-        val (mk, next) = chainStep(ck)
-        ck.fill(0)
-        recvChain = next
-        recvN = n + 1
-        return mk
-    }
-
-    private fun skipUntil(ratchetPub: ByteArray, until: Long) {
-        val ck0 = recvChain ?: return
-        if (until < recvN) return
-        if (until - recvN > MAX_SKIP) throw CitadelException("Пропущено слишком много сообщений")
-        var ck = ck0
-        while (recvN < until) {
-            val (mk, next) = chainStep(ck)
-            skipped[skipKey(ratchetPub, recvN)] = mk
-            ck = next
-            recvN++
-        }
-        recvChain = ck
-        while (skipped.size > MAX_SKIPPED_TOTAL) skipped.remove(skipped.keys.first())
-    }
-
-    /** Полный шаг: принимаем новую ратчет-пару собеседника и сразу создаём свою. */
-    private fun ratchetStep(peerPub: ByteArray, ct: ByteArray, target: ByteArray) {
-        // Половина «приём»: декапсуляция нашим ключом, на который зашифровал собеседник.
-        val mine = myRatchets.firstOrNull { Prim.ctEquals(it.id, target) }
-            ?: throw CitadelException("Повреждённое сообщение: неизвестный ключ получателя")
-        val ss = decapsulate(mine.priv, ct)
-        val (r1, recv) = rootStep(root, ss, Prim.lp(ct, peerPub))
-        ss.fill(0)
-        root.fill(0)
-        root = r1
-        recvChain = recv
-        recvN = 0
-        peerRatchet = peerPub
-
-        // Половина «отправка»: новая своя пара и обмен ключами на ключ собеседника.
-        newSendChain(peerPub)
-    }
-
-    private fun newSendChain(peerPub: ByteArray) {
-        val pair = generatePair()
-        val (ct2, ss2) = encapsulate(peerPub)
-        val (r2, send) = rootStep(root, ss2, Prim.lp(ct2, pair.pub))
-        ss2.fill(0)
-        root.fill(0)
-        root = r2
-        sendChain?.fill(0)
-        sendChain = send
-        prevSendN = sendN
-        sendN = 0
-        sendHeader = RatchetHeader(pair.pub, ct2, Prim.sha3(256, peerPub))
-        myRatchets.add(0, pair)
-        while (myRatchets.size > KEEP_RATCHETS) myRatchets.removeAt(myRatchets.size - 1).priv.fill(0)
-    }
-
-    private fun copy() = Session(
-        id, peerFingerprint, root.copyOf(), sendChain?.copyOf(), sendN, prevSendN, sendHeader,
-        myRatchets.map { RatchetPair(it.pub, it.priv.copyOf()) }.toMutableList(),
-        peerRatchet, recvChain?.copyOf(), recvN, LinkedHashMap(skipped.mapValues { it.value.copyOf() }),
-    )
-
-    private fun commit(w: Session) {
-        root = w.root
-        sendChain = w.sendChain
-        sendN = w.sendN
-        prevSendN = w.prevSendN
-        sendHeader = w.sendHeader
-        myRatchets.clear()
-        myRatchets.addAll(w.myRatchets)
-        peerRatchet = w.peerRatchet
-        recvChain = w.recvChain
-        recvN = w.recvN
-        skipped.clear()
-        skipped.putAll(w.skipped)
-    }
 
     companion object {
         private const val MAX_SKIP = 1000L
         private const val MAX_SKIPPED_TOTAL = 2000
         private const val KEEP_RATCHETS = 3
+        private const val BLOCK = 256
+        private const val HEADER_SIZE = 4096
+        private val PREFIX = Format.header(Format.SESSION_MESSAGE).toByteArray()
+
+        // ---------- Начало переписки ----------
 
         /**
          * Начать переписку: первое сообщение защищено четырьмя замками на ключ получателя
-         * и подписано тремя подписями отправителя. Возвращает сессию и пакет для отправки.
+         * (и предварительными ключами, если дан набор) и подписано тремя подписями отправителя.
          */
         @JvmStatic
         @JvmOverloads
@@ -251,56 +181,61 @@ class Session private constructor(
             val k0 = HybridKem.combine(secrets, cts, peer.fingerprint)
             secrets.forEach { it.fill(0) }
 
-            val pair = generatePair()
+            val pair = newPair()
             val salt = Prim.random(32)
-            val h = Format.header(Format.SESSION_INIT).raw(sid).raw(peer.fingerprint).u8(identityCts.size)
+            // В открытом виде нет отпечатка получателя: по сообщению не видно, кому оно.
+            val h = Format.header(Format.SESSION_INIT).raw(sid).u8(identityCts.size)
             HybridKem.ALL.forEachIndexed { i, k -> h.u8(k.id).bytes(identityCts[i]) }
             h.raw(pre.toByteArray())
             h.bytes(pair.pub).raw(salt)
             val header = h.toByteArray()
 
-            val (root, chain) = initialKeys(k0, sid, header)
+            val init = initialKeys(k0, sid, header)
             k0.fill(0)
-            val (mk, next) = chainStep(chain)
-            chain.fill(0)
+            val (mk, next) = chainStep(init.chain)
+            init.chain.fill(0)
 
             val digest = initDigest(header)
             val inner = Out().raw(Prim.sha3(256, me.publicKeys.kemPart)).bytes(me.publicKeys.sigPart)
             inner.u8(HybridSig.ALL.size)
             for (s in HybridSig.ALL) inner.u8(s.id).bytes(s.sign(me.sig.getValue(s), digest))
-            inner.bytes(firstMessage)
+            inner.bytes(blockPad(firstMessage, BLOCK))
             val sealed = Payload.seal(mk, salt, header, inner.toByteArray())
             mk.fill(0)
 
-            val session = Session(
+            val state = State(
                 id = sid,
-                peerFingerprint = peer.fingerprint,
-                root = root,
+                peerFp = peer.fingerprint,
+                root = init.root,
                 sendChain = next,
                 sendN = 1,
                 prevSendN = 0,
-                sendHeader = RatchetHeader(pair.pub, ByteArray(0), ByteArray(32)),
-                myRatchets = mutableListOf(pair),
+                outgoing = Outgoing(pair.pub, ByteArray(0), ByteArray(32)),
+                sendHK = init.hkA,
+                nextSendHK = init.nhkA,
+                mine = mutableListOf(pair),
                 peerRatchet = null,
                 recvChain = null,
                 recvN = 0,
+                recvHK = null,
+                nextRecvHK = init.nhkB,
                 skipped = LinkedHashMap(),
             )
-            return SessionStart(session, Out().raw(header).bytes(sealed).toByteArray())
+            return SessionStart(Session(state), Out().raw(header).bytes(sealed).toByteArray())
         }
 
         /**
          * Принять первое сообщение: проверяются все три подписи отправителя.
          * Сверьте accepted.sender с известным ключом собеседника (isFrom).
+         * Если использованы предварительные ключи — сохраните prekeys после вызова.
          */
         @JvmStatic
         @JvmOverloads
         @Throws(CitadelException::class)
         fun accept(me: SecretKeys, packet: ByteArray, prekeys: PrekeyStore? = null): SessionAccepted {
+            val fp = me.publicKeys.fingerprint
             val r = Format.open(packet, Format.SESSION_INIT)
             val sid = r.raw(16)
-            val fp = r.raw(32)
-            if (!Prim.ctEquals(fp, me.publicKeys.fingerprint)) throw CitadelException("Сообщение для другого ключа")
             val cts = LinkedHashMap<Kem, ByteArray>()
             repeat(r.u8()) {
                 val k = Kem.byId(r.u8())
@@ -318,7 +253,7 @@ class Session private constructor(
             val header = packet.copyOfRange(0, r.position)
             val sealed = r.bytes()
             r.end()
-            decodePeerPub(peerPub) // проверка формата
+            RatchetKem.decodePublic(peerPub) // проверка формата
 
             val secrets = HybridKem.ALL.map { k -> k.decapsulate(me.kem.getValue(k), cts.getValue(k)) }.toMutableList()
             val allCts = HybridKem.ALL.map { cts.getValue(it) }.toMutableList()
@@ -337,11 +272,13 @@ class Session private constructor(
             }
             val k0 = HybridKem.combine(secrets, allCts, fp)
             secrets.forEach { it.fill(0) }
-            val (root, chain) = initialKeys(k0, sid, header)
+            val init = initialKeys(k0, sid, header)
             k0.fill(0)
-            val (mk, next) = chainStep(chain)
+            val (mk, next) = chainStep(init.chain)
             val plain = try {
                 Payload.open(mk, salt, header, sealed)
+            } catch (e: CitadelException) {
+                throw CitadelException("Не удалось открыть: сообщение не для этого ключа или изменено", e)
             } finally {
                 mk.fill(0)
             }
@@ -355,7 +292,7 @@ class Session private constructor(
                 val s = Sig.byId(ir.u8())
                 sigs[s] = ir.bytes()
             }
-            val message = ir.bytes()
+            val message = blockUnpad(ir.bytes())
             ir.end()
             val digest = initDigest(header)
             val ok = sigs.keys == HybridSig.ALL.toSet() &&
@@ -365,23 +302,27 @@ class Session private constructor(
             // Всё проверено — одноразовый ключ уничтожается (сохраните хранилище!).
             if (opkId != null) prekeys!!.consume(opkId)
 
-            val session = Session(
+            val state = State(
                 id = sid,
-                peerFingerprint = sender.fingerprint,
-                root = root,
+                peerFp = sender.fingerprint,
+                root = init.root,
                 sendChain = null,
                 sendN = 0,
                 prevSendN = 0,
-                sendHeader = RatchetHeader(ByteArray(0), ByteArray(0), ByteArray(32)),
-                myRatchets = mutableListOf(),
+                outgoing = Outgoing(ByteArray(0), ByteArray(0), ByteArray(32)),
+                sendHK = null,
+                nextSendHK = init.nhkB,
+                mine = mutableListOf(),
                 peerRatchet = peerPub,
                 recvChain = next,
                 recvN = 1,
+                recvHK = init.hkA,
+                nextRecvHK = init.nhkA,
                 skipped = LinkedHashMap(),
             )
             // Сразу готовим свою цепочку отправки: новая пара + обмен ключами на ключ инициатора.
-            session.newSendChain(peerPub)
-            return SessionAccepted(session, message, sender)
+            newSendChain(state, peerPub)
+            return SessionAccepted(Session(state), message, sender)
         }
 
         /** Восстановить сохранённое состояние. */
@@ -389,37 +330,153 @@ class Session private constructor(
         @Throws(CitadelException::class)
         fun restore(data: ByteArray): Session {
             val r = Format.open(data, Format.SESSION_STATE)
+            fun opt() = r.bytes().takeIf { it.isNotEmpty() }
             val sid = r.raw(16)
             val fp = r.raw(32)
             val root = r.bytes()
-            val send = r.bytes().takeIf { it.isNotEmpty() }
+            val send = opt()
             val sendN = r.u32()
             val prevN = r.u32()
-            val hdr = RatchetHeader(r.bytes(), r.bytes(), r.raw(32))
-            val mine = MutableList(r.u8()) { RatchetPair(r.bytes(), r.bytes()) }
-            val peer = r.bytes().takeIf { it.isNotEmpty() }
-            val recv = r.bytes().takeIf { it.isNotEmpty() }
+            val out = Outgoing(r.bytes(), r.bytes(), r.raw(32))
+            val shk = opt()
+            val nshk = r.bytes()
+            val mine = MutableList(r.u8()) { Pair2(r.bytes(), r.bytes()) }
+            val peer = opt()
+            val recv = opt()
             val recvN = r.u32()
+            val rhk = opt()
+            val nrhk = r.bytes()
             val skipped = LinkedHashMap<String, ByteArray>()
-            repeat(r.u32().toInt().coerceAtMost(MAX_SKIPPED_TOTAL + 1)) {
-                skipped[String(r.bytes(), Charsets.UTF_8)] = r.bytes()
-            }
+            val count = r.u32()
+            if (count > MAX_SKIPPED_TOTAL) throw CitadelException("Повреждённое состояние")
+            repeat(count.toInt()) { skipped[String(r.bytes(), Charsets.UTF_8)] = r.bytes() }
             r.end()
-            if (root.size != 64) throw CitadelException("Повреждённое состояние")
-            return Session(sid, fp, root, send, sendN, prevN, hdr, mine, peer, recv, recvN, skipped)
+            if (root.size != 64 || nshk.size != 32 || nrhk.size != 32) throw CitadelException("Повреждённое состояние")
+            return Session(State(sid, fp, root, send, sendN, prevN, out, shk, nshk, mine, peer, recv, recvN, rhk, nrhk, skipped))
+        }
+
+        // ---------- Приём: какой ключ подходит к заголовку ----------
+
+        /** Возвращает (ключ сообщения, соль данных); меняет только рабочую копию состояния. */
+        private fun messageKey(s: State, encHeader: ByteArray): Pair<ByteArray, ByteArray> {
+            // 1. Пропущенные ранее сообщения (по их ключам заголовков).
+            for (hkHex in s.skipped.keys.map { it.substringBefore(':') }.distinct()) {
+                val h = openHeader(hkHex.hexToBytes(), encHeader) ?: continue
+                // Нет в пропущенных — это может быть следующее сообщение той же (текущей) цепочки.
+                s.skipped.remove("$hkHex:${h.n}")?.let { return it to h.salt }
+                break
+            }
+            // 2. Текущая цепочка собеседника.
+            s.recvHK?.let { hk ->
+                val h = openHeader(hk, encHeader) ?: return@let
+                if (h.n < s.recvN) throw CitadelException("Повтор сообщения")
+                return chainKey(s, h)
+            }
+            // 3. Новая цепочка собеседника: шаг храповика.
+            val h = openHeader(s.nextRecvHK, encHeader)
+                ?: throw CitadelException("Не удалось расшифровать: сообщение не из этой переписки или изменено")
+            if (h.ct.isEmpty()) throw CitadelException("Повреждённое сообщение: нет обмена ключами")
+            if (s.recvChain != null && s.recvHK != null) skipUntil(s, s.recvHK!!, h.pn)
+            ratchetStep(s, h)
+            return chainKey(s, h)
+        }
+
+        private class Header(val pub: ByteArray, val ct: ByteArray, val target: ByteArray, val pn: Long, val n: Long, val salt: ByteArray)
+
+        private fun openHeader(hk: ByteArray, encHeader: ByteArray): Header? {
+            if (encHeader.size < 32) return null
+            val plain = try {
+                Payload.open(hk, encHeader.copyOf(32), PREFIX, encHeader.copyOfRange(32, encHeader.size))
+            } catch (e: CitadelException) {
+                return null
+            }
+            val r = In(blockUnpad(plain))
+            val h = Header(r.bytes(), r.bytes(), r.raw(32), r.u32(), r.u32(), r.raw(32))
+            r.end()
+            return h
+        }
+
+        private fun sealHeader(hk: ByteArray, plain: ByteArray): ByteArray {
+            val salt = Prim.random(32)
+            return salt + Payload.seal(hk, salt, PREFIX, blockPad(plain, HEADER_SIZE, fixed = true))
+        }
+
+        private fun chainKey(s: State, h: Header): Pair<ByteArray, ByteArray> {
+            skipUntil(s, s.recvHK!!, h.n)
+            val ck = s.recvChain ?: throw CitadelException("Повреждённое сообщение")
+            val (mk, next) = chainStep(ck)
+            ck.fill(0)
+            s.recvChain = next
+            s.recvN = h.n + 1
+            return mk to h.salt
+        }
+
+        private fun skipUntil(s: State, hk: ByteArray, until: Long) {
+            var ck = s.recvChain ?: return
+            if (until < s.recvN) return
+            if (until - s.recvN > MAX_SKIP) throw CitadelException("Пропущено слишком много сообщений")
+            val hkHex = hk.toHex()
+            while (s.recvN < until) {
+                val (mk, next) = chainStep(ck)
+                s.skipped["$hkHex:${s.recvN}"] = mk
+                ck = next
+                s.recvN++
+            }
+            s.recvChain = ck
+            while (s.skipped.size > MAX_SKIPPED_TOTAL) s.skipped.remove(s.skipped.keys.first())
+        }
+
+        /** Полный шаг: принимаем новую пару собеседника и сразу создаём свою. */
+        private fun ratchetStep(s: State, h: Header) {
+            val mine = s.mine.firstOrNull { Prim.ctEquals(it.id, h.target) }
+                ?: throw CitadelException("Повреждённое сообщение: неизвестный ключ получателя")
+            val ss = RatchetKem.decapsulate(mine.priv, h.ct)
+            val step = rootStep(s.root, ss, Prim.lp(h.ct, h.pub))
+            ss.fill(0)
+            s.root.fill(0)
+            s.root = step.root
+            s.recvHK = s.nextRecvHK
+            s.nextRecvHK = step.nextHK
+            s.recvChain = step.chain
+            s.recvN = 0
+            s.peerRatchet = h.pub
+            newSendChain(s, h.pub)
+        }
+
+        private fun newSendChain(s: State, peerPub: ByteArray) {
+            val pair = newPair()
+            val (ct, ss) = RatchetKem.encapsulate(peerPub)
+            val step = rootStep(s.root, ss, Prim.lp(ct, pair.pub))
+            ss.fill(0)
+            s.root.fill(0)
+            s.root = step.root
+            s.sendHK = s.nextSendHK
+            s.nextSendHK = step.nextHK
+            s.sendChain?.fill(0)
+            s.sendChain = step.chain
+            s.prevSendN = s.sendN
+            s.sendN = 0
+            s.outgoing = Outgoing(pair.pub, ct, Prim.sha3(256, peerPub))
+            s.mine.add(0, pair)
+            while (s.mine.size > KEEP_RATCHETS) s.mine.removeAt(s.mine.size - 1).priv.fill(0)
         }
 
         // ---------- Ключевые функции ----------
 
-        private fun initialKeys(k0: ByteArray, sid: ByteArray, header: ByteArray): Pair<ByteArray, ByteArray> {
-            val m = Prim.dualKdf(k0, Prim.sha3(512, Prim.lp(sid, header)), "session-init", 96)
-            return m.copyOfRange(0, 64) to m.copyOfRange(64, 96)
+        private class Init(val root: ByteArray, val chain: ByteArray, val hkA: ByteArray, val nhkA: ByteArray, val nhkB: ByteArray)
+
+        /** Начальные ключи: корень, первая цепочка и три ключа заголовков (как в Double Ratchet с шифрованием заголовков). */
+        private fun initialKeys(k0: ByteArray, sid: ByteArray, header: ByteArray): Init {
+            val m = Prim.dualKdf(k0, Prim.sha3(512, Prim.lp(sid, header)), "session-init-he", 192)
+            return Init(m.copyOfRange(0, 64), m.copyOfRange(64, 96), m.copyOfRange(96, 128), m.copyOfRange(128, 160), m.copyOfRange(160, 192))
         }
 
-        /** Корневой шаг: (новый корень 64, новая цепочка 32) из старого корня и свежего секрета. */
-        private fun rootStep(root: ByteArray, ss: ByteArray, transcript: ByteArray): Pair<ByteArray, ByteArray> {
-            val m = Prim.dualKdf(Prim.lp(root, ss), Prim.sha3(512, transcript), "session-ratchet", 96)
-            return m.copyOfRange(0, 64) to m.copyOfRange(64, 96)
+        private class Step(val root: ByteArray, val chain: ByteArray, val nextHK: ByteArray)
+
+        /** Корневой шаг: новый корень, новая цепочка и следующий ключ заголовков. */
+        private fun rootStep(root: ByteArray, ss: ByteArray, transcript: ByteArray): Step {
+            val m = Prim.dualKdf(Prim.lp(root, ss), Prim.sha3(512, transcript), "session-ratchet-he", 128)
+            return Step(m.copyOfRange(0, 64), m.copyOfRange(64, 96), m.copyOfRange(96, 128))
         }
 
         /** Шаг цепочки: (ключ сообщения 64, следующий ключ цепочки 32). Старый ключ не восстановить. */
@@ -430,14 +487,35 @@ class Session private constructor(
         private fun initDigest(header: ByteArray) =
             Prim.sha3(512, Prim.lp(Prim.utf8("Citadel-v1/session-init"), header))
 
-        private fun skipKey(pub: ByteArray, n: Long) = Prim.sha3(256, pub).toHex() + ":" + n
+        private fun newPair(): Pair2 = RatchetKem.generate().let { Pair2(it.first, it.second) }
 
-        private fun generatePair(): RatchetPair = RatchetKem.generate().let { RatchetPair(it.first, it.second) }
+        /** [u32 длина][данные][нули] — до кратного block (или ровно block при fixed). */
+        internal fun blockPad(data: ByteArray, block: Int, fixed: Boolean = false): ByteArray {
+            val need = 4 + data.size
+            val size = if (fixed) {
+                if (need > block) throw CitadelException("Слишком большой заголовок")
+                block
+            } else {
+                ((need + block - 1) / block) * block
+            }
+            val out = ByteArray(size)
+            val n = data.size
+            out[0] = (n ushr 24).toByte()
+            out[1] = (n ushr 16).toByte()
+            out[2] = (n ushr 8).toByte()
+            out[3] = n.toByte()
+            System.arraycopy(data, 0, out, 4, n)
+            return out
+        }
 
-        private fun decodePeerPub(pub: ByteArray) = RatchetKem.decodePublic(pub)
+        internal fun blockUnpad(data: ByteArray): ByteArray {
+            if (data.size < 4) throw CitadelException("Повреждённые данные")
+            val n = ((data[0].toInt() and 0xFF) shl 24) or ((data[1].toInt() and 0xFF) shl 16) or
+                ((data[2].toInt() and 0xFF) shl 8) or (data[3].toInt() and 0xFF)
+            if (n < 0 || n > data.size - 4) throw CitadelException("Повреждённые данные")
+            return data.copyOfRange(4, 4 + n)
+        }
 
-        private fun encapsulate(peerPub: ByteArray) = RatchetKem.encapsulate(peerPub)
-
-        private fun decapsulate(priv: ByteArray, ct: ByteArray) = RatchetKem.decapsulate(priv, ct)
+        private fun String.hexToBytes() = ByteArray(length / 2) { substring(it * 2, it * 2 + 2).toInt(16).toByte() }
     }
 }

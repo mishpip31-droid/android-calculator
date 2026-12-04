@@ -40,13 +40,6 @@ class SessionTest {
         return Triple(start.session, acc.session, s(acc.message))
     }
 
-    /** Ратчет-ключ отправителя из заголовка сообщения. */
-    private fun ratchetPub(packet: ByteArray): ByteArray {
-        val r = In(packet)
-        r.raw(6 + 16)
-        return r.bytes()
-    }
-
     @Test fun handshakeAuthenticatesSender() {
         val start = Session.start(aliceId, bobId.publicKeys, b("привет"))
         val alice = start.session
@@ -60,10 +53,9 @@ class SessionTest {
         assertFails { Session.accept(aliceId, init) } // не тот получатель
     }
 
-    @Test fun conversationAndKeysChangeEveryTurn() {
+    @Test fun conversationManyTurns() {
         val (alice, bob, first) = pair()
         assertEquals("привет", first)
-        val seen = HashSet<String>()
         repeat(6) { round ->
             val a1 = alice.encrypt(b("A$round-1"))
             val a2 = alice.encrypt(b("A$round-2"))
@@ -71,10 +63,39 @@ class SessionTest {
             assertEquals("A$round-2", s(bob.decrypt(a2)))
             val r = bob.encrypt(b("B$round"))
             assertEquals("B$round", s(alice.decrypt(r)))
-            // Каждый ход — новые ратчет-ключи у обоих.
-            assertTrue(seen.add(ratchetPub(r).toHex()))
-            if (round > 0) assertTrue(seen.add(ratchetPub(a1).toHex()))
         }
+    }
+
+    @Test fun metadataHidden() {
+        val (alice, bob) = pair()
+        // Сообщения разной длины (в пределах блока) и из разных цепочек — одного размера.
+        val short = alice.encrypt(b("ок"))
+        val longer = alice.encrypt(b("да, приду в 18:00, возьму с собой документы"))
+        assertEquals(short.size, longer.size)
+        bob.decrypt(short)
+        bob.decrypt(longer)
+        val reply = bob.encrypt(b("ок")) // новая цепочка, с обменом ключами
+        assertEquals(short.size, reply.size)
+        // Ни номера переписки, ни отпечатков в открытом виде.
+        for (secret in listOf(alice.id, aliceId.publicKeys.fingerprint, bobId.publicKeys.fingerprint)) {
+            assertFalse(contains(short, secret.copyOf(8)))
+            assertFalse(contains(reply, secret.copyOf(8)))
+        }
+        // Длинное сообщение — следующий блок.
+        assertTrue(alice.encrypt(ByteArray(300)).size > short.size)
+    }
+
+    private fun contains(hay: ByteArray, needle: ByteArray): Boolean =
+        (0..hay.size - needle.size).any { i -> needle.indices.all { hay[i + it] == needle[it] } }
+
+    @Test fun outOfOrderWithGapsInCurrentChain() {
+        val (alice, bob) = pair()
+        val m = (1..4).map { alice.encrypt(b("a$it")) }
+        assertEquals("a2", s(bob.decrypt(m[1]))) // a1 пропущено
+        assertEquals("a3", s(bob.decrypt(m[2]))) // следующее в той же цепочке
+        assertEquals("a1", s(bob.decrypt(m[0])))
+        assertEquals("a4", s(bob.decrypt(m[3])))
+        assertFails { bob.decrypt(m[0]) }
     }
 
     @Test fun outOfOrderAndLostMessages() {
@@ -175,12 +196,11 @@ class SessionTest {
         assertFails { bob.decrypt(alice.encrypt(b("далеко"))) }
     }
 
-    @Test fun messageOverheadIsSmall() {
+    @Test fun messageOverhead() {
         val (alice, bob) = pair()
-        val m = alice.encrypt(b("hi"))
-        bob.decrypt(m)
+        bob.decrypt(alice.encrypt(b("hi")))
         val r = bob.encrypt(b("hi"))
-        assertTrue("size ${r.size}", r.size < 4000) // X25519 + ML-KEM-1024, без McEliece
-        assertFalse(r.size < 3000)
+        // Заголовок фиксированного размера (X25519 + ML-KEM-1024, без McEliece) + блок текста.
+        assertTrue("size ${r.size}", r.size in 4300..5200)
     }
 }
