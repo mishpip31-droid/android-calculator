@@ -71,6 +71,9 @@ internal object Format {
     const val PUBLIC_KEY = 10
     const val SECRET_KEY = 11
     const val SHARE = 20
+    const val SESSION_INIT = 30
+    const val SESSION_MESSAGE = 31
+    const val SESSION_STATE = 32
 
     fun header(type: Int): Out = Out().raw(MAGIC).u8(VERSION).u8(type)
 
@@ -99,6 +102,9 @@ internal object Format {
         PUBLIC_KEY -> "открытый ключ"
         SECRET_KEY -> "секретный ключ"
         SHARE -> "часть ключа (Шамир)"
+        SESSION_INIT -> "первое сообщение переписки"
+        SESSION_MESSAGE -> "сообщение переписки"
+        SESSION_STATE -> "состояние переписки (секретно!)"
         else -> "неизвестный тип $t"
     }
 }

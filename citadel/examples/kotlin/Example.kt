@@ -6,6 +6,7 @@ import citadel.CitadelException
 import citadel.PasswordStrength
 import citadel.PublicKeys
 import citadel.SecretKeys
+import citadel.Session
 import java.io.File
 
 fun main() {
@@ -45,7 +46,24 @@ fun main() {
     val restored = SecretKeys.decode(Citadel.combine(listOf(parts[0], parts[2], parts[4])))
     println("Ключ восстановлен: ${restored.publicKeys.fingerprintText == bob.publicKeys.fingerprintText}")
 
-    // 7. Любая ошибка — CitadelException.
+    // 7. Переписка со сменой ключа на каждом ходу.
+    val start = Session.start(alice, bob.publicKeys, "Привет, это Алиса".toByteArray())
+    val aliceChat = start.session                        // packet отправляем Бобу
+    val accepted = Session.accept(bob, start.packet)
+    println("Боб получил: ${String(accepted.message)}, от Алисы: ${accepted.sender.isFrom(alice.publicKeys)}")
+    val bobChat = accepted.session
+
+    val reply = bobChat.encrypt("Привет, Алиса!".toByteArray())
+    println("Алиса получила: ${String(aliceChat.decrypt(reply))}")
+    val next = aliceChat.encrypt("Как дела?".toByteArray())
+    println("Боб получил: ${String(bobChat.decrypt(next))}")
+
+    // Состояние переписки содержит секреты — сохраняем только под паролем.
+    File("alice-bob.session").writeBytes(Citadel.encryptWithPassword(aliceChat.encoded, password))
+    val restoredChat = Session.restore(Citadel.decryptWithPassword(File("alice-bob.session").readBytes(), password))
+    println("Сессия восстановлена: ${restoredChat.peerFingerprintText == bob.publicKeys.fingerprintText}")
+
+    // 8. Любая ошибка — CitadelException.
     try {
         Citadel.decrypt(sealed, alice) // не тот получатель
     } catch (e: CitadelException) {

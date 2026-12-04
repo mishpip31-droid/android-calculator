@@ -89,6 +89,27 @@ val parts = Citadel.split(secret, threshold = 3, shares = 5)
 val again = Citadel.combine(parts.take(3))
 ```
 
+### Переписка со сменой ключа на каждом ходу
+
+```kotlin
+val start = Session.start(alice, bobPublic, "Привет".toByteArray())  // start.packet → Бобу
+val accepted = Session.accept(bob, start.packet)                       // Боб
+accepted.sender.isFrom(alicePublic)                                    // точно от Алисы
+
+val reply = accepted.session.encrypt("И тебе привет".toByteArray())    // Боб → Алиса
+start.session.decrypt(reply)
+
+// Состояние — секрет: сохраняйте только под паролем
+val saved = Citadel.encryptWithPassword(start.session.encoded, password)
+val chat = Session.restore(Citadel.decryptWithPassword(saved, password))
+```
+
+* Каждое сообщение — свой ключ, он сразу стирается: украденный сегодня ключ не откроет вчерашнее.
+* На каждом ходу — новый обмен X25519 + ML-KEM-1024: после кражи состояния защита восстанавливается сама.
+* Начальный секрет — из четырёх замков, и все следующие ключи выводятся из него.
+* Потерянные и переставленные сообщения читаются, повтор отвергается, испорченное сообщение не ломает сессию.
+* Сообщение переписки весит текст + ~3,5 КБ.
+
 Java (полный пример — `examples/java/Example.java`, вызовы те же):
 
 ```java
@@ -115,6 +136,7 @@ java -cp ../../citadel.jar:. Example          # Windows: -cp ..\..\citadel.jar;.
 | Открытый ключ | ~1 МБ (из-за Classic McEliece) |
 | Зашифрованное сообщение | +~24 КБ к данным, с подписью +~83 КБ |
 | Отдельная подпись | ~55 КБ |
+| Сообщение переписки | текст + ~3,5 КБ |
 | Создание ключей | 1–2 с |
 | Шифрование / расшифровка | доли секунды |
 | Пароль (Argon2id 1 ГиБ) | ~4–5 с — так и задумано: каждая попытка подбора столь же дорога |
