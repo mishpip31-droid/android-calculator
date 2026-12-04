@@ -10,6 +10,9 @@ on:
       - "citadel/**"
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -29,13 +32,39 @@ jobs:
       - name: Tests
         run: ./gradlew --no-daemon test
 
-      - name: Build citadel.jar
-        run: ./gradlew --no-daemon fatJar
+      - name: Build citadel.zip
+        run: ./gradlew --no-daemon bundle
 
       - uses: actions/upload-artifact@v4
         with:
           name: citadel
-          path: |
-            citadel/build/libs/citadel.jar
-            citadel/README.md
-            citadel/SPEC.md
+          path: citadel/build/distributions/citadel.zip
+
+      # Версия для истории: citadel-v1.0.N (не помечается «последней», чтобы не трогать ссылку калькулятора).
+      - name: Publish versioned release
+        if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: citadel-v1.0.${{ github.run_number }}
+          name: Цитадель 1.0.${{ github.run_number }}
+          body: |
+            Цитадель — гибридное постквантовое шифрование. Сборка из коммита ${{ github.sha }}.
+            В архиве: программа, библиотека, инструкция, спецификация, примеры на Kotlin и Java.
+          files: citadel/build/distributions/citadel.zip
+          make_latest: false
+
+      # Постоянная ссылка: …/releases/download/citadel-latest/citadel.zip — файл заменяется каждой сборкой.
+      - name: Update permanent download link
+        if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: citadel-latest
+          name: Цитадель — последняя версия
+          body: |
+            Постоянная ссылка на последнюю версию Цитадели:
+            https://github.com/${{ github.repository }}/releases/download/citadel-latest/citadel.zip
+
+            Текущая версия: 1.0.${{ github.run_number }} (коммит ${{ github.sha }}).
+          files: citadel/build/distributions/citadel.zip
+          overwrite_files: true
+          make_latest: false

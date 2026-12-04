@@ -34,6 +34,8 @@ class PublicKeys internal constructor(
     val fingerprintText: String get() = fingerprintText(fingerprint)
 
     companion object {
+        @JvmStatic
+    @Throws(CitadelException::class)
         fun decode(data: ByteArray): PublicKeys {
             val r = Format.open(data, Format.PUBLIC_KEY)
             return read(r).also { r.end() }
@@ -105,6 +107,8 @@ class SecretKeys internal constructor(
         }
 
     companion object {
+        @JvmStatic
+    @Throws(CitadelException::class)
         fun decode(data: ByteArray): SecretKeys {
             val r = Format.open(data, Format.SECRET_KEY)
             val pub = PublicKeys.decode(r.bytes())
@@ -155,6 +159,8 @@ object Citadel {
     private const val MAX_ARGON_T = 64
 
     /** Создаёт новый набор ключей. Classic McEliece генерируется дольше остальных (до десятков секунд). */
+    @JvmStatic
+    @Throws(CitadelException::class)
     fun generateKeys(): SecretKeys {
         val kemPub = LinkedHashMap<Kem, AsymmetricKeyParameter>()
         val kemPriv = LinkedHashMap<Kem, AsymmetricKeyParameter>()
@@ -179,6 +185,9 @@ object Citadel {
      * Шифрует сообщение для получателя. Если указан sender, сообщение подписывается
      * тремя подписями; подпись лежит внутри шифра, так что посторонние не видят, кто отправил.
      */
+    @JvmStatic
+    @Throws(CitadelException::class)
+    @JvmOverloads
     fun encrypt(message: ByteArray, recipient: PublicKeys, sender: SecretKeys? = null): ByteArray {
         val secrets = ArrayList<ByteArray>()
         val cts = ArrayList<ByteArray>()
@@ -215,6 +224,8 @@ object Citadel {
         return Out().raw(aad).bytes(sealed).toByteArray()
     }
 
+    @JvmStatic
+    @Throws(CitadelException::class)
     fun decrypt(data: ByteArray, recipient: SecretKeys): Decrypted {
         val r = Format.open(data, Format.SEALED)
         val fp = r.raw(32)
@@ -273,6 +284,9 @@ object Citadel {
      * pepper — дополнительный секрет, хранящийся отдельно (например, в аппаратном хранилище
      * телефона): без него подбор пароля по украденному файлу невозможен.
      */
+    @JvmStatic
+    @Throws(CitadelException::class)
+    @JvmOverloads
     fun encryptWithPassword(
         message: ByteArray,
         password: CharArray,
@@ -293,6 +307,9 @@ object Citadel {
         }
     }
 
+    @JvmStatic
+    @Throws(CitadelException::class)
+    @JvmOverloads
     fun decryptWithPassword(data: ByteArray, password: CharArray, pepper: ByteArray? = null): ByteArray {
         val r = Format.open(data, Format.PASSWORD)
         val mem = r.u32()
@@ -338,6 +355,8 @@ object Citadel {
     // ---------- Подписи ----------
 
     /** Отдельная подпись данных (файл .sig): Ed25519 + ML-DSA-87 + SLH-DSA-256f. */
+    @JvmStatic
+    @Throws(CitadelException::class)
     fun sign(data: ByteArray, signer: SecretKeys): ByteArray {
         val fp = signer.publicKeys.fingerprint
         val digest = detachedDigest(fp, data)
@@ -347,6 +366,8 @@ object Citadel {
     }
 
     /** true, только если ключ совпадает и верны все три подписи. */
+    @JvmStatic
+    @Throws(CitadelException::class)
     fun verify(data: ByteArray, signature: ByteArray, signer: PublicKeys): Boolean = try {
         val r = Format.open(signature, Format.SIGNATURE)
         val fp = r.raw(32)
@@ -376,11 +397,17 @@ object Citadel {
     // ---------- Разделение секрета ----------
 
     /** Делит секрет на shares частей; любые threshold из них восстанавливают его, меньше — не дают ничего. */
+    @JvmStatic
+    @Throws(CitadelException::class)
     fun split(secret: ByteArray, threshold: Int, shares: Int): List<ByteArray> = Shamir.split(secret, threshold, shares)
 
+    @JvmStatic
+    @Throws(CitadelException::class)
     fun combine(shares: List<ByteArray>): ByteArray = Shamir.combine(shares)
 
     /** Что это за файл. */
+    @JvmStatic
+    @Throws(CitadelException::class)
     fun describe(data: ByteArray): String = Format.typeName(Format.peekType(data))
 }
 

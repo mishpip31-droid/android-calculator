@@ -149,3 +149,6 @@ https://github.com/mishpip31-droid/android-calculator/releases/latest/download/c
 В папке [`citadel/`](citadel/) — отдельная библиотека гибридного постквантового шифрования
 (не связана с калькулятором). Описание — [citadel/README.md](citadel/README.md),
 спецификация — [citadel/SPEC.md](citadel/SPEC.md).
+
+Скачать всё одним архивом (программа, библиотека, инструкция, примеры):
+https://github.com/mishpip31-droid/android-calculator/releases/download/citadel-latest/citadel.zip

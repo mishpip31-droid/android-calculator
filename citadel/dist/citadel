@@ -1,0 +1,4 @@
+#!/bin/sh
+# Запуск Цитадели: ./citadel --help
+DIR="$(cd "$(dirname "$0")" && pwd)"
+exec java -Xmx3g -jar "$DIR/citadel.jar" "$@"

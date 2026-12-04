@@ -8,19 +8,34 @@
 Все алгоритмы — стандартные, из [Bouncy Castle](https://www.bouncycastle.org/);
 своя часть — их соединение.
 
-## Сборка
+## Скачать
+
+Всегда последняя версия, одним архивом:
+
+**https://github.com/mishpip31-droid/android-calculator/releases/download/citadel-latest/citadel.zip**
+
+| В архиве | Что это |
+|---|---|
+| `citadel.jar` | программа и библиотека «всё в одном» (Цитадель + Bouncy Castle + Kotlin) |
+| `lib/citadel-lib.jar` | только Цитадель — если в проекте уже есть Kotlin и Bouncy Castle |
+| `citadel`, `citadel.bat` | запуск одной командой (Linux/macOS и Windows) |
+| `README.md`, `SPEC.md` | эта инструкция и устройство системы |
+| `examples/` | готовые примеры на Kotlin и Java |
+| `SHA256SUMS.txt`, `VERSION.txt` | контрольные суммы и номер версии |
+
+Проверить целостность: `sha256sum -c SHA256SUMS.txt`. Нужна Java 17+.
+
+## Сборка из исходников
 
 ```bash
 ./gradlew test        # тесты, включая официальные векторы RFC 8452 / RFC 8439 / FIPS-197
-./gradlew fatJar      # build/libs/citadel.jar — всё в одном файле
+./gradlew bundle      # build/distributions/citadel.zip — архив как выше
 ```
-
-Нужна Java 17+.
 
 ## Командная строка
 
 ```bash
-alias citadel='java -Xmx3g -jar build/libs/citadel.jar'
+./citadel --help                             # Windows: citadel --help
 
 citadel keygen alice                         # alice.pub (отдать людям) + alice.key (под паролем)
 citadel fingerprint alice.pub                # отпечаток — сверьте с владельцем лично
@@ -42,6 +57,19 @@ citadel combine alice.key alice.key.share1 alice.key.share4 alice.key.share5
 
 ## Библиотека (Kotlin / Java, в том числе Android)
 
+Подключение — положите jar в папку `libs/` проекта:
+
+```kotlin
+dependencies {
+    implementation(files("libs/citadel.jar"))          // всё в одном
+    // или для Android (чтобы не было двух Kotlin):
+    // implementation(files("libs/citadel-lib.jar"))
+    // implementation("org.bouncycastle:bcprov-jdk18on:1.83")
+}
+```
+
+Kotlin (полный пример — `examples/kotlin/Example.kt`):
+
 ```kotlin
 val bob = Citadel.generateKeys()                       // SecretKeys
 val pub: PublicKeys = bob.publicKeys                   // pub.encoded — отдать отправителю
@@ -61,7 +89,24 @@ val parts = Citadel.split(secret, threshold = 3, shares = 5)
 val again = Citadel.combine(parts.take(3))
 ```
 
+Java (полный пример — `examples/java/Example.java`, вызовы те же):
+
+```java
+SecretKeys bob = Citadel.generateKeys();
+byte[] sealed = Citadel.encrypt(data, bob.getPublicKeys());
+byte[] back = Citadel.decrypt(sealed, bob).getMessage();
+```
+
+Запустить Java-пример без сборки проекта:
+
+```bash
+cd examples/java
+javac -cp ../../citadel.jar Example.java
+java -cp ../../citadel.jar:. Example          # Windows: -cp ..\..\citadel.jar;.
+```
+
 Любая ошибка (неверный ключ или пароль, изменённые данные, неверная подпись) — `CitadelException`.
+На телефонах используйте `PasswordStrength.MOBILE` (256 МиБ вместо 1 ГиБ).
 
 ## Размеры и скорость
 
