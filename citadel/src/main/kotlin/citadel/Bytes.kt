@@ -76,6 +76,8 @@ internal object Format {
     const val SESSION_INIT = 30
     const val SESSION_MESSAGE = 31
     const val SESSION_STATE = 32
+    const val PREKEY_BUNDLE = 33
+    const val PREKEY_STORE = 34
 
     fun header(type: Int): Out = Out().raw(MAGIC).u8(VERSION).u8(type)
 
@@ -109,6 +111,8 @@ internal object Format {
         SESSION_INIT -> "первое сообщение переписки"
         SESSION_MESSAGE -> "сообщение переписки"
         SESSION_STATE -> "состояние переписки (секретно!)"
+        PREKEY_BUNDLE -> "набор предварительных ключей"
+        PREKEY_STORE -> "хранилище предварительных ключей (секретно!)"
         else -> "неизвестный тип $t"
     }
 }

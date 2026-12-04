@@ -55,7 +55,10 @@ internal object Prim {
      * Результат остаётся случайным, пока стойко хотя бы одно из двух хеш-семейств.
      */
     fun dualKdf(ikm: ByteArray, salt: ByteArray, label: String, outLen: Int): ByteArray {
-        val a = kmac256(ikm, "Citadel-v1/KDF/$label", salt, outLen)
+        // Ключ KMAC ограничен 255 байтами: длинный материал для этой ветки сжимается SHA3-512
+        // (ветка HKDF-SHA-512 получает его целиком). Короткий — без изменений, как в версии 1.0.
+        val kmacKey = if (ikm.size <= 255) ikm else sha3(512, lp(utf8("Citadel-v1/kmac-key"), ikm))
+        val a = kmac256(kmacKey, "Citadel-v1/KDF/$label", salt, outLen)
         val b = hkdfSha512(ikm, salt, utf8("Citadel-v1/KDF/$label"), outLen)
         for (i in a.indices) a[i] = (a[i].toInt() xor b[i].toInt()).toByte()
         b.fill(0)

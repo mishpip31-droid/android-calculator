@@ -206,15 +206,20 @@ class Session private constructor(
         private const val MAX_SKIP = 1000L
         private const val MAX_SKIPPED_TOTAL = 2000
         private const val KEEP_RATCHETS = 3
-        private val RATCHET_KEMS = listOf(Kem.X25519, Kem.ML_KEM_1024)
 
         /**
          * Начать переписку: первое сообщение защищено четырьмя замками на ключ получателя
          * и подписано тремя подписями отправителя. Возвращает сессию и пакет для отправки.
          */
         @JvmStatic
+        @JvmOverloads
         @Throws(CitadelException::class)
-        fun start(me: SecretKeys, peer: PublicKeys, firstMessage: ByteArray): SessionStart {
+        fun start(
+            me: SecretKeys,
+            peer: PublicKeys,
+            firstMessage: ByteArray,
+            prekeys: PrekeyBundle? = null,
+        ): SessionStart {
             val sid = Prim.random(16)
             val secrets = ArrayList<ByteArray>()
             val cts = ArrayList<ByteArray>()
@@ -223,13 +228,34 @@ class Session private constructor(
                 cts += ct
                 secrets += ss
             }
+            val identityCts = cts.toList()
+
+            // Предварительные ключи: подписанный + один одноразовый (прямая секретность первого сообщения).
+            val pre = Out()
+            if (prekeys == null) {
+                pre.u8(0)
+            } else {
+                if (!prekeys.isSignedBy(peer)) throw CitadelException("Набор предварительных ключей не подписан получателем")
+                val (cs, ss) = RatchetKem.encapsulate(prekeys.signedPub)
+                cts += cs
+                secrets += ss
+                val ot = if (prekeys.oneTime.isEmpty()) null else prekeys.oneTime[Prim.rng.nextInt(prekeys.oneTime.size)]
+                pre.u8(if (ot == null) 1 else 2).raw(prekeys.signedId).bytes(cs)
+                if (ot != null) {
+                    val (co, so) = RatchetKem.encapsulate(ot.second)
+                    cts += co
+                    secrets += so
+                    pre.raw(ot.first).bytes(co)
+                }
+            }
             val k0 = HybridKem.combine(secrets, cts, peer.fingerprint)
             secrets.forEach { it.fill(0) }
 
             val pair = generatePair()
             val salt = Prim.random(32)
-            val h = Format.header(Format.SESSION_INIT).raw(sid).raw(peer.fingerprint).u8(cts.size)
-            HybridKem.ALL.forEachIndexed { i, k -> h.u8(k.id).bytes(cts[i]) }
+            val h = Format.header(Format.SESSION_INIT).raw(sid).raw(peer.fingerprint).u8(identityCts.size)
+            HybridKem.ALL.forEachIndexed { i, k -> h.u8(k.id).bytes(identityCts[i]) }
+            h.raw(pre.toByteArray())
             h.bytes(pair.pub).raw(salt)
             val header = h.toByteArray()
 
@@ -268,8 +294,9 @@ class Session private constructor(
          * Сверьте accepted.sender с известным ключом собеседника (isFrom).
          */
         @JvmStatic
+        @JvmOverloads
         @Throws(CitadelException::class)
-        fun accept(me: SecretKeys, packet: ByteArray): SessionAccepted {
+        fun accept(me: SecretKeys, packet: ByteArray, prekeys: PrekeyStore? = null): SessionAccepted {
             val r = Format.open(packet, Format.SESSION_INIT)
             val sid = r.raw(16)
             val fp = r.raw(32)
@@ -280,6 +307,12 @@ class Session private constructor(
                 cts[k] = r.bytes()
             }
             if (cts.keys.toList() != HybridKem.ALL) throw CitadelException("Повреждённые данные")
+            val preMode = r.u8()
+            if (preMode !in 0..2) throw CitadelException("Повреждённые данные")
+            val spkId = if (preMode >= 1) r.raw(16) else null
+            val spkCt = if (preMode >= 1) r.bytes() else null
+            val opkId = if (preMode == 2) r.raw(16) else null
+            val opkCt = if (preMode == 2) r.bytes() else null
             val peerPub = r.bytes()
             val salt = r.raw(32)
             val header = packet.copyOfRange(0, r.position)
@@ -287,8 +320,22 @@ class Session private constructor(
             r.end()
             decodePeerPub(peerPub) // проверка формата
 
-            val secrets = HybridKem.ALL.map { k -> k.decapsulate(me.kem.getValue(k), cts.getValue(k)) }
-            val k0 = HybridKem.combine(secrets, HybridKem.ALL.map { cts.getValue(it) }, fp)
+            val secrets = HybridKem.ALL.map { k -> k.decapsulate(me.kem.getValue(k), cts.getValue(k)) }.toMutableList()
+            val allCts = HybridKem.ALL.map { cts.getValue(it) }.toMutableList()
+            if (preMode >= 1) {
+                val store = prekeys ?: throw CitadelException("Сообщение использует предварительные ключи: нужно хранилище PrekeyStore")
+                if (!Prim.ctEquals(store.ownerFingerprint, fp)) throw CitadelException("Чужое хранилище ключей")
+                val sk = store.signedSecret(spkId!!) ?: throw CitadelException("Подписанный предварительный ключ устарел")
+                secrets += RatchetKem.decapsulate(sk, spkCt!!)
+                allCts += spkCt
+                if (preMode == 2) {
+                    val ok = store.oneTimeSecret(opkId!!)
+                        ?: throw CitadelException("Одноразовый ключ уже использован или неизвестен")
+                    secrets += RatchetKem.decapsulate(ok, opkCt!!)
+                    allCts += opkCt
+                }
+            }
+            val k0 = HybridKem.combine(secrets, allCts, fp)
             secrets.forEach { it.fill(0) }
             val (root, chain) = initialKeys(k0, sid, header)
             k0.fill(0)
@@ -315,6 +362,8 @@ class Session private constructor(
                 HybridSig.ALL.all { s -> s.verify(sigKeys.getValue(s), digest, sigs.getValue(s)) }
             if (!ok) throw CitadelException("Подпись отправителя неверна")
             val sender = Signer(fingerprintOf(kemHash, sigPart), sigKeys)
+            // Всё проверено — одноразовый ключ уничтожается (сохраните хранилище!).
+            if (opkId != null) prekeys!!.consume(opkId)
 
             val session = Session(
                 id = sid,
@@ -383,42 +432,12 @@ class Session private constructor(
 
         private fun skipKey(pub: ByteArray, n: Long) = Prim.sha3(256, pub).toHex() + ":" + n
 
-        // Ратчет-пара: X25519 + ML-KEM-1024 (≈1,6 КБ открытый ключ, ≈1,6 КБ шифротекст).
-        private fun generatePair(): RatchetPair {
-            val pub = Out()
-            val priv = Out()
-            for (k in RATCHET_KEMS) {
-                val kp = k.generate()
-                pub.bytes(k.encodePublic(kp.public))
-                priv.bytes(k.encodePrivate(kp.private))
-            }
-            return RatchetPair(pub.toByteArray(), priv.toByteArray())
-        }
+        private fun generatePair(): RatchetPair = RatchetKem.generate().let { RatchetPair(it.first, it.second) }
 
-        private fun decodePeerPub(pub: ByteArray): List<AsymmetricKeyParameter> {
-            val r = In(pub)
-            return RATCHET_KEMS.map { it.decodePublic(r.bytes()) }.also { r.end() }
-        }
+        private fun decodePeerPub(pub: ByteArray) = RatchetKem.decodePublic(pub)
 
-        private fun encapsulate(peerPub: ByteArray): Pair<ByteArray, ByteArray> {
-            val keys = decodePeerPub(peerPub)
-            val ct = Out()
-            val ss = ArrayList<ByteArray>()
-            RATCHET_KEMS.forEachIndexed { i, k ->
-                val (c, s) = k.encapsulate(keys[i])
-                ct.bytes(c)
-                ss += s
-            }
-            return ct.toByteArray() to Prim.lp(*ss.toTypedArray()).also { ss.forEach { it.fill(0) } }
-        }
+        private fun encapsulate(peerPub: ByteArray) = RatchetKem.encapsulate(peerPub)
 
-        private fun decapsulate(priv: ByteArray, ct: ByteArray): ByteArray {
-            val pr = In(priv)
-            val cr = In(ct)
-            val ss = RATCHET_KEMS.map { k -> k.decapsulate(k.decodePrivate(pr.bytes()), cr.bytes()) }
-            pr.end()
-            cr.end()
-            return Prim.lp(*ss.toTypedArray()).also { ss.forEach { it.fill(0) } }
-        }
+        private fun decapsulate(priv: ByteArray, ct: ByteArray) = RatchetKem.decapsulate(priv, ct)
     }
 }

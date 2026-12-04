@@ -112,6 +112,19 @@ val saved = Citadel.encryptWithPassword(start.session.encoded, password)
 val chat = Session.restore(Citadel.decryptWithPassword(saved, password))
 ```
 
+**Предварительные ключи** — прямая секретность уже у первого сообщения (как PQXDH в Signal):
+
+```kotlin
+// Боб — один раз: хранилище (секретно) и публичный набор, подписанный тремя подписями
+val store = PrekeyStore.create(bob, oneTime = 100)
+val bundle = store.bundle(bob)                        // bundle.encoded — опубликовать
+// Алиса начинает переписку с набором Боба
+val start = Session.start(alice, bobPublic, "Привет".toByteArray(), PrekeyBundle.decode(bundleFile))
+// Боб принимает — одноразовый ключ уничтожается; сохраните store (под паролем)
+val accepted = Session.accept(bob, start.packet, store)
+store.rotateSigned()                                  // время от времени
+```
+
 * Каждое сообщение — свой ключ, он сразу стирается: украденный сегодня ключ не откроет вчерашнее.
 * На каждом ходу — новый обмен X25519 + ML-KEM-1024: после кражи состояния защита восстанавливается сама.
 * Начальный секрет — из четырёх замков, и все следующие ключи выводятся из него.
