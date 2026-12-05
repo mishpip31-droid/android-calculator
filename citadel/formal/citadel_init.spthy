@@ -172,14 +172,26 @@ lemma executable:
     & not (Ex X #r. RevSig3(X) @ #r)
     & not (Ex X s #r. RevSpk(X, s) @ #r) & not (Ex X o #r. RevOpk(X, o) @ #r)"
 
-/* Подлинность отправителя: B принял «от A» — значит A действительно отправила это сообщение B. */
+/* Подлинность отправителя: B принял ключ «от A» — значит A действительно начала этот обмен с B
+   и получила тот же ключ (если хотя бы одна из трёх подписей A цела). */
 lemma initiator_authentication [reuse]:
   "All A B k m spk opk #i.
       BobAccept(B, A, k, m, spk, opk) @ #i
     ==>
-      (Ex #j. AliceSent(A, B, k, m) @ #j & #j < #i)
+      (Ex m2 #j. AliceSent(A, B, k, m2) @ #j & #j < #i)
     | (Ex #x #y #z. RevSig1(A) @ #x & RevSig2(A) @ #y & RevSig3(A) @ #z)"
 
+/* Подлинность текста: подменить первое сообщение можно, только украв все три подписи A
+   или ВСЕ ключи B (тогда противник знает K0 и сам перешифрует текст под подписанным заголовком). */
+lemma message_authentication:
+  "All A B k m spk opk #i.
+      BobAccept(B, A, k, m, spk, opk) @ #i
+    ==>
+      (Ex #j. AliceSent(A, B, k, m) @ #j & #j < #i)
+    | (Ex #x #y #z. RevSig1(A) @ #x & RevSig2(A) @ #y & RevSig3(A) @ #z)
+    | (Ex #a #b #c #d #e #f.
+            RevKem1(B) @ #a & RevKem2(B) @ #b & RevKem3(B) @ #c & RevKem4(B) @ #d
+          & RevSpk(B, spk) @ #e & RevOpk(B, opk) @ #f & #f < #i)"
 
 /*
  * Секретность ключа первого сообщения. Противник узнаёт K0, только если
