@@ -17,13 +17,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # «файл/лемма»: citadel_init — начало переписки, citadel_ratchet — смена ключей на каждом ходу
+        # «файл/лемма»: citadel_init — начало переписки, citadel_ratchet — смена ключей на каждом ходу,
+        # citadel_bundle — подлинность набора предварительных ключей
         lemma: [init/executable, init/x1_secret, init/x2_secret, init/x3_secret, init/x4_secret,
                 init/x5_secret, init/x6_secret, init/sig1_origin, init/sig2_origin, init/sig3_origin,
                 init/initiator_authentication, init/message_authentication, init/init_key_secrecy,
                 ratchet/executable, ratchet/ratchet_key_secret, ratchet/encap_secret,
                 ratchet/chain_key_secret, ratchet/message_secret,
-                ratchet/forward_secrecy, ratchet/post_compromise_security]
+                ratchet/forward_secrecy, ratchet/post_compromise_security,
+                bundle/executable, bundle/bundle_authentication, bundle/prekey_secrets]
     env:
       TAMARIN_VERSION: "1.10.0"
       # Контрольная сумма официального архива: другой файл — проверка остановится.

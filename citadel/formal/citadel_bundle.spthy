@@ -1,0 +1,105 @@
+/*
+ * Цитадель: подлинность набора предварительных ключей (PrekeyStore.bundle / PrekeyBundle.isSignedBy)
+ * для доказателя Tamarin.
+ *
+ * Модель начала переписки (citadel_init.spthy) берёт набор B по подлинному каналу. Здесь
+ * доказывается, что это допущение выполняет сам код: набор приходит через сеть, которой
+ * управляет противник, и A принимает его, только если все три подписи B верны.
+ *
+ * Как в коде:
+ *  - B подписывает весь набор тремя подписями (Ed25519, ML-DSA-87, SLH-DSA): метку
+ *    «prekey-bundle», отпечаток владельца, подписанный ключ spk и одноразовые ключи
+ *    (в модели — один opk; в коде A берёт один случайный из списка);
+ *  - A проверяет все три подписи открытыми ключами B, полученными заранее
+ *    (сверка отпечатка — как в коде);
+ *  - противник может украсть любой ключ подписи B и любой предварительный ключ.
+ *
+ * Запуск:  tamarin-prover --prove citadel_bundle.spthy
+ */
+
+theory Citadel_Prekey_Bundle
+begin
+
+builtins: asymmetric-encryption, signing
+
+/* ---------- Ключи подписи B ---------- */
+
+rule Register:
+    [ Fr(~s1), Fr(~s2), Fr(~s3) ]
+  --[ OnlyOnce($B) ]->
+    [ !SigLtk($B, ~s1, ~s2, ~s3)
+    , !SigPk($B, pk(~s1), pk(~s2), pk(~s3))
+    , Out(<$B, pk(~s1), pk(~s2), pk(~s3)>)
+    ]
+
+rule Reveal_Sig1: [ !SigLtk(B, s1, s2, s3) ] --[ RevSig1(B) ]-> [ Out(s1) ]
+rule Reveal_Sig2: [ !SigLtk(B, s1, s2, s3) ] --[ RevSig2(B) ]-> [ Out(s2) ]
+rule Reveal_Sig3: [ !SigLtk(B, s1, s2, s3) ] --[ RevSig3(B) ]-> [ Out(s3) ]
+
+/* ---------- B публикует подписанный набор ---------- */
+
+rule Publish_Bundle:
+  let
+    body = <'prekey-bundle', $B, pk(~spk), pk(~opk)>
+  in
+    [ !SigLtk($B, s1, s2, s3), Fr(~spk), Fr(~opk) ]
+  --[ Published($B, pk(~spk), pk(~opk)), PrekeySecret(~spk), PrekeySecret(~opk) ]->
+    [ !Prekey($B, ~spk), !Prekey($B, ~opk)
+    , Out(<body, sign(body, s1), sign(body, s2), sign(body, s3)>)
+    ]
+
+rule Reveal_Prekey: [ !Prekey(B, k) ] --[ RevPrekey(B, pk(k)) ]-> [ Out(k) ]
+
+/* ---------- A принимает набор из сети и шифрует на него свежие секреты ---------- */
+
+rule Alice_Accepts_Bundle:
+  let
+    body = <'prekey-bundle', $B, sp, op>
+  in
+    [ !SigPk($B, p1, p2, p3)
+    , In(<body, g1, g2, g3>)
+    , Fr(~x5), Fr(~x6)
+    ]
+  --[ Eq(verify(g1, body, p1), true)          /* все три подписи B */
+    , Eq(verify(g2, body, p2), true)
+    , Eq(verify(g3, body, p3), true)
+    , AliceUsesBundle($B, sp, op)
+    , AliceSecrets($B, ~x5, ~x6, sp, op)
+    ]->
+    [ Out(<aenc(~x5, sp), aenc(~x6, op)>) ]
+
+restriction Equality:
+  "All x y #i. Eq(x, y) @ #i ==> x = y"
+
+restriction OnlyOnce:
+  "All B #i #j. OnlyOnce(B) @ #i & OnlyOnce(B) @ #j ==> #i = #j"
+
+/* ---------- Свойства ---------- */
+
+/* Модель рабочая: A принимает настоящий набор B без единой кражи. */
+lemma executable:
+  exists-trace
+  "Ex B sp op #i #j. Published(B, sp, op) @ #i & AliceUsesBundle(B, sp, op) @ #j
+    & not (Ex X #r. RevSig1(X) @ #r) & not (Ex X #r. RevSig2(X) @ #r)
+    & not (Ex X #r. RevSig3(X) @ #r)"
+
+/*
+ * Подлинность набора: A использует только набор, который опубликовал сам B, — пока цела
+ * хотя бы одна из трёх подписей B. Подменить spk или opk («человек посередине» на сервере)
+ * нельзя.
+ */
+lemma bundle_authentication:
+  "All B sp op #i. AliceUsesBundle(B, sp, op) @ #i ==>
+      (Ex #j. Published(B, sp, op) @ #j & #j < #i)
+    | (Ex #x #y #z. RevSig1(B) @ #x & RevSig2(B) @ #y & RevSig3(B) @ #z)"
+
+/*
+ * Следствие для секретов A: секрет, зашифрованный на spk (и на opk), узнаёт только тот, кто
+ * украл именно этот предварительный ключ B, — или все три ключа подписи B.
+ */
+lemma prekey_secrets:
+  "All B x5 x6 sp op #i #j. AliceSecrets(B, x5, x6, sp, op) @ #i & K(x5) @ #j ==>
+      (Ex #r. RevPrekey(B, sp) @ #r)
+    | (Ex #x #y #z. RevSig1(B) @ #x & RevSig2(B) @ #y & RevSig3(B) @ #z)"
+
+end
