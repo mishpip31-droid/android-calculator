@@ -1,0 +1,103 @@
+/*
+ * Цитадель: цепочка сообщений внутри одного хода (Session.encrypt / decrypt: chainStep, skipUntil)
+ * для доказателя Tamarin.
+ *
+ * Модель смены ключей (citadel_ratchet.spthy) доказывает секретность начального ключа цепочки
+ * каждого хода. Здесь — что происходит дальше, внутри хода:
+ *  - отправитель шлёт сколько угодно сообщений подряд: ключ сообщения mkf(ck), следующий
+ *    ключ цепочки ckf(ck) (в коде — два разных KMAC256 от ck); старый ключ стирается;
+ *  - получатель принимает их в любом порядке: при пропуске он продвигает цепочку и хранит
+ *    ключи пропущенных сообщений (skipped), ключ стирается при использовании;
+ *  - противник управляет сетью, теряет и переставляет сообщения и может украсть состояние
+ *    отправителя, получателя и любые сохранённые ключи пропущенных сообщений в любой момент.
+ *
+ * Запуск:  tamarin-prover --prove citadel_chain.spthy
+ */
+
+theory Citadel_Chain
+begin
+
+builtins: symmetric-encryption
+
+/* mkf — ключ сообщения, ckf — следующий ключ цепочки; друг из друга не выводятся. */
+functions: mkf/1, ckf/1
+
+/* ---------- Начало хода: ключ цепочки (его секретность — в citadel_ratchet.spthy) ---------- */
+
+rule Start:
+    [ Fr(~cid), Fr(~ck) ]
+  --[ Start(~cid) ]->
+    [ SendSt(~cid, ~ck), RecvSt(~cid, ~ck)
+    , !SendLeak(~cid, ~ck), !RecvLeak(~cid, ~ck), !StartLeak(~cid, ~ck) ]
+
+rule Reveal_Start: [ !StartLeak(cid, ck) ] --[ RevStart(cid) ]-> [ Out(ck) ]
+
+/* ---------- Отправитель ---------- */
+
+rule Send:
+    [ SendSt(cid, ck), Fr(~m) ]
+  --[ Sent(cid, ~m, ck), SendUse(cid, ck) ]->
+    [ SendSt(cid, ckf(ck)), !SendLeak(cid, ckf(ck))      /* ck стёрт */
+    , Out(senc(~m, mkf(ck))) ]
+
+/* ---------- Получатель: по порядку, с пропуском и из пропущенных ---------- */
+
+rule Recv:
+    [ RecvSt(cid, ck), In(senc(m, mkf(ck))) ]
+  --[ Recv(cid, m), RecvUse(cid, ck) ]->
+    [ RecvSt(cid, ckf(ck)), !RecvLeak(cid, ckf(ck)) ]
+
+rule Skip:
+    [ RecvSt(cid, ck) ]
+  --[ RecvUse(cid, ck), Skipped(cid, mkf(ck)) ]->
+    [ RecvSt(cid, ckf(ck)), !RecvLeak(cid, ckf(ck))
+    , SkippedKey(cid, mkf(ck)), !SkipLeak(cid, mkf(ck)) ]
+
+rule Recv_Skipped:
+    [ SkippedKey(cid, mk), In(senc(m, mk)) ]
+  --[ Recv(cid, m), SkipUse(cid, mk) ]->
+    [ ]                                                    /* ключ пропущенного стёрт */
+
+/* ---------- Кража (читает постоянную копию; ограничения — пока значение ещё хранится) ---------- */
+
+rule Reveal_Send: [ !SendLeak(cid, ck) ] --[ RevSend(cid, ck) ]-> [ Out(ck) ]
+rule Reveal_Recv: [ !RecvLeak(cid, ck) ] --[ RevRecv(cid, ck) ]-> [ Out(ck) ]
+rule Reveal_Skip: [ !SkipLeak(cid, mk) ] --[ RevSkip(cid, mk) ]-> [ Out(mk) ]
+
+restriction SendDeleted:
+  "All cid ck #i #j. RevSend(cid, ck) @ #i & SendUse(cid, ck) @ #j ==> #i < #j"
+
+restriction RecvDeleted:
+  "All cid ck #i #j. RevRecv(cid, ck) @ #i & RecvUse(cid, ck) @ #j ==> #i < #j"
+
+restriction SkipDeleted:
+  "All cid mk #i #j. RevSkip(cid, mk) @ #i & SkipUse(cid, mk) @ #j ==> #i < #j"
+
+/* ---------- Свойства ---------- */
+
+/* Модель рабочая: три сообщения, второе приходит последним (пропуск и приём из пропущенных). */
+lemma executable:
+  exists-trace
+  "Ex cid m1 m2 m3 c1 c2 c3 #a #b #c #d #e #f.
+      Sent(cid, m1, c1) @ #a & Sent(cid, m2, c2) @ #b & Sent(cid, m3, c3) @ #c
+    & Recv(cid, m1) @ #d & Recv(cid, m3) @ #e & Recv(cid, m2) @ #f
+    & #a < #b & #b < #c & #d < #e & #e < #f
+    & not (Ex x #r. RevStart(x) @ #r) & not (Ex x k #r. RevSend(x, k) @ #r)
+    & not (Ex x k #r. RevRecv(x, k) @ #r) & not (Ex x k #r. RevSkip(x, k) @ #r)"
+
+/*
+ * Прямая секретность внутри хода. Сообщение раскрывается только если украдено:
+ *  - начало цепочки (это уже свойство citadel_ratchet), или
+ *  - состояние отправителя ДО отправки этого сообщения, или
+ *  - состояние получателя ДО приёма этого сообщения, или
+ *  - сохранённый ключ именно этого пропущенного сообщения (пока оно не принято).
+ * Кража после отправки и после приёма не помогает: ключи цепочки идут только вперёд.
+ */
+lemma chain_forward_secrecy [use_induction]:
+  "All cid m ck #i #j. Sent(cid, m, ck) @ #i & K(m) @ #j ==>
+      (Ex #t. RevStart(cid) @ #t)
+    | (Ex c #t. RevSend(cid, c) @ #t & #t < #i)
+    | (Ex c #t. RevRecv(cid, c) @ #t & not (Ex #r. Recv(cid, m) @ #r & #r < #t))
+    | (Ex #t. RevSkip(cid, mkf(ck)) @ #t)"
+
+end
