@@ -108,7 +108,7 @@ dependencies {
     implementation(files("libs/citadel.jar"))          // всё в одном
     // или для Android (чтобы не было двух Kotlin):
     // implementation(files("libs/citadel-lib.jar"))
-    // implementation("org.bouncycastle:bcprov-jdk18on:1.83")
+    // implementation("org.bouncycastle:bcprov-jdk18on:1.84")
 }
 ```
 

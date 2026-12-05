@@ -15,7 +15,7 @@ repositories {
 
 dependencies {
     // Все примитивы — из Bouncy Castle (проверенная реализация, без самописной математики шифров).
-    implementation("org.bouncycastle:bcprov-jdk18on:1.83")
+    implementation("org.bouncycastle:bcprov-jdk18on:1.84")
     testImplementation(kotlin("test"))
     testImplementation("junit:junit:4.13.2")
 }
