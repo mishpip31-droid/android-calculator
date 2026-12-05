@@ -31,33 +31,32 @@ functions: kr/1, kc/1
 /* ---------- Начало: общий корень после citadel_init ---------- */
 
 /*
- * Форма состояния задана явно: корень — всегда kr(…), ключ сообщений — kc(…), секрет пары —
- * свежее значение, шифротекст — aenc(…). Иначе доказатель не знает, что лежит в украденном
- * состоянии, и бесконечно перебирает варианты его разбора.
+ * В состоянии хранится вход x последнего корневого шага: корень — kr(x), ключ сообщений — kc(x).
+ * Так форма украденного состояния задана явно (иначе доказатель бесконечно перебирает варианты
+ * его разбора). Наружу при краже выдаются только kr(x), kc(x) и секрет пары — как в коде.
  */
 rule Init:
   let
-    r0 = kr(~root)
     ct = aenc(~ss, pk(~a))
-    x = <r0, ~ss, ct, pk(~b)>
+    x = <kr(~root), ~ss, ct, pk(~b)>
   in
     [ Fr(~sid), Fr(~root), Fr(~a), Fr(~b), Fr(~ss) ]
   --[ Init(~sid), NewKey(~a), NewKey(~b), Encap(~ss, pk(~a)), ChainKey(kc(x), ~ss) ]->
-    [ Wait(~sid, 'A', r0, ~a)                                         /* A ждёт ответа на своём ключе */
-    , Ready(~sid, 'B', kr(x), kc(x), ~b, ~ss, pk(~a))                 /* B уже сделал шаг (newSendChain) */
+    [ Wait(~sid, 'A', ~root, ~a)                       /* корень A — kr(~root); ждёт ответа */
+    , Ready(~sid, 'B', x, ~b, ~ss, pk(~a))             /* B уже сделал шаг (newSendChain) */
     , !Root(~sid, ~root)
     , Out(pk(~a))
     ]
 
-rule Reveal_Root: [ !Root(sid, ~r) ] --[ RevRoot(sid) ]-> [ Out(~r) ]
+rule Reveal_Root: [ !Root(sid, ~r) ] --[ RevRoot(sid) ]-> [ Out(kr(~r)) ]
 
 /* ---------- Ход: отправка ---------- */
 
 rule Send:
-    [ Ready(sid, P, kr(xr), kc(xc), ~sk, ~ss, tg), Fr(~m) ]
-  --[ Sent(sid, P, ~m, pk(~sk), kr(xr), tg), SentKey(~m, kc(xc)) ]->
-    [ Wait(sid, P, kr(xr), ~sk)                 /* ключ сообщения уничтожен */
-    , Out(<pk(~sk), aenc(~ss, tg), senc(~m, kc(xc))>) ]
+    [ Ready(sid, P, x, ~sk, ~ss, tg), Fr(~m) ]
+  --[ Sent(sid, P, ~m, pk(~sk), kr(x), tg), SentKey(~m, kc(x)) ]->
+    [ Wait(sid, P, x, ~sk)                       /* ключ сообщения kc(x) уничтожен */
+    , Out(<pk(~sk), aenc(~ss, tg), senc(~m, kc(x))>) ]
 
 /* ---------- Ход: приём и сразу новый свой шаг ---------- */
 
@@ -68,22 +67,22 @@ rule Recv:
     ct2 = aenc(~ss2, px)
     x2 = <kr(x1), ~ss2, ct2, pk(~n)>
   in
-    [ Wait(sid, P, kr(xr), ~sk), In(<px, ct, senc(m, kc(x1))>), Fr(~ss2), Fr(~n) ]
+    [ Wait(sid, P, xr, ~sk), In(<px, ct, senc(m, kc(x1))>), Fr(~ss2), Fr(~n) ]
   --[ Recv(sid, P, m, px, kr(x2)), NewKey(~n), Encap(~ss2, px), ChainKey(kc(x2), ~ss2) ]->
-    [ Ready(sid, P, kr(x2), kc(x2), ~n, ~ss2, px) ]     /* общий секрет в коде стирается; здесь
-                                                          он нужен только чтобы собрать шифротекст */
+    [ Ready(sid, P, x2, ~n, ~ss2, px) ]     /* общий секрет в коде стирается; здесь он нужен
+                                               только чтобы собрать шифротекст при отправке */
 
 /* ---------- Кража состояния (в любой момент) ---------- */
 
 rule Reveal_Wait:
-    [ Wait(sid, P, kr(xr), ~sk) ]
+    [ Wait(sid, P, xr, ~sk) ]
   --[ RevWait(sid, P, pk(~sk)), RevKey(pk(~sk)) ]->
-    [ Wait(sid, P, kr(xr), ~sk), Out(<kr(xr), ~sk>) ]
+    [ Wait(sid, P, xr, ~sk), Out(<kr(xr), ~sk>) ]
 
 rule Reveal_Ready:
-    [ Ready(sid, P, kr(xr), kc(xc), ~sk, ~ss, tg) ]
-  --[ RevReady(sid, P, pk(~sk), kr(xr)), RevKey(pk(~sk)), RevMk(kc(xc)) ]->
-    [ Ready(sid, P, kr(xr), kc(xc), ~sk, ~ss, tg), Out(<kr(xr), kc(xc), ~sk>) ]
+    [ Ready(sid, P, x, ~sk, ~ss, tg) ]
+  --[ RevReady(sid, P, pk(~sk), kr(x)), RevKey(pk(~sk)), RevMk(kc(x)) ]->
+    [ Ready(sid, P, x, ~sk, ~ss, tg), Out(<kr(x), kc(x), ~sk>) ]
 
 /* Одно и то же состояние крадётся не более одного раза: повторная кража ничего не добавляет,
    а без этого доказатель перебирает бесконечные «украл → украл ещё раз». */
