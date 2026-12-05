@@ -30,6 +30,12 @@ private const val USAGE = """Цитадель 1.0 — гибридное пос�
   citadel split --threshold K --shares N ФАЙЛ      создаст ФАЙЛ.share1 … ФАЙЛ.shareN
   citadel combine ВЫХОД ЧАСТЬ1 ЧАСТЬ2 …
 
+Проверка скачанной Цитадели:
+  citadel verify-release citadel.zip       проверить подписи выпуска (citadel.zip.sig, citadel.zip.owner.sig)
+  citadel release-keys                     отпечатки ключей выпуска, встроенных в эту программу
+  citadel sign-release --key ВЛАДЕЛЕЦ.key citadel.zip
+                                           подпись выпуска ключом владельца → citadel.zip.owner.sig
+
   citadel info ФАЙЛ                        что это за файл
 
 Пароль вводится с клавиатуры; для скриптов можно задать переменную CITADEL_PASSWORD."""
@@ -186,6 +192,23 @@ private fun run(argv: List<String>) {
                 exitProcess(3)
             }
         }
+        "verify-release" -> verifyRelease(a)
+        "sign-release" -> {
+            val (f) = a.pos(1)
+            val me = loadSecret(a.need("key"))
+            val fp = me.publicKeys.fingerprintText
+            if (Release.OWNER.fingerprint.isNotEmpty() && fp != Release.OWNER.fingerprint) {
+                throw CitadelException("Это не ключ владельца (отпечаток $fp)")
+            }
+            val out = f + Release.OWNER.sigSuffix
+            write(out, existing(f).inputStream().buffered().use { Citadel.sign(it, me) })
+            println("Подпись владельца: $out (ключ $fp)")
+        }
+        "release-keys" -> {
+            for (k in Release.ALL) {
+                println("${k.title}: " + (k.fingerprint.ifEmpty { "ещё не выпущен" }))
+            }
+        }
         "split" -> {
             val (f) = a.pos(1)
             val k = a.need("threshold").toIntOrNull() ?: throw UsageException("--threshold — число")
@@ -206,6 +229,35 @@ private fun run(argv: List<String>) {
             if (type == Format.PUBLIC_KEY) println(PublicKeys.decode(read(f)).fingerprintText)
         }
         else -> throw UsageException("Неизвестная команда: ${argv[0]}")
+    }
+}
+
+private fun verifyRelease(a: Args) {
+    val (f) = a.pos(1)
+    val checks = Release.verify(existing(f))
+    for (c in checks) {
+        val line = when (c.status) {
+            Release.Status.VALID -> "ВЕРНА"
+            Release.Status.INVALID -> "НЕВЕРНА!"
+            Release.Status.MISSING -> "нет файла ${f}${c.key.sigSuffix}"
+            Release.Status.NO_KEY -> "ключ ещё не выпущен"
+        }
+        println("Подпись — ${c.key.title}: $line")
+    }
+    val valid = checks.count { it.status == Release.Status.VALID }
+    when {
+        checks.any { it.status == Release.Status.INVALID } -> {
+            println("ВНИМАНИЕ: файл изменён или подделан. Не запускайте его.")
+            exitProcess(3)
+        }
+        valid == 0 -> {
+            println("Подписей выпуска нет — подлинность не подтверждена.")
+            exitProcess(3)
+        }
+        else -> {
+            val total = checks.count { it.status != Release.Status.NO_KEY }
+            println("ПОДЛИННЫЙ ВЫПУСК: верных подписей $valid из $total.")
+        }
     }
 }
 

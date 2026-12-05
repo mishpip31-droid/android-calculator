@@ -61,6 +61,15 @@ tasks.test {
     }
 }
 
+// Воспроизводимая сборка: одинаковые исходники → побайтно одинаковые jar и zip на любой машине
+// (без меток времени, в одном порядке, с одинаковыми правами файлов).
+tasks.withType<AbstractArchiveTask>().configureEach {
+    isPreserveFileTimestamps = false
+    isReproducibleFileOrder = true
+    dirPermissions { unix("rwxr-xr-x") }
+    filePermissions { unix("rw-r--r--") }
+}
+
 // Один jar со всеми зависимостями: java -jar citadel.jar …
 tasks.register<Jar>("fatJar") {
     archiveFileName.set("citadel.jar")
@@ -85,7 +94,7 @@ val prepareBundle = tasks.register<Copy>("prepareBundle") {
     into(bundleDir)
     from(layout.buildDirectory.file("libs/citadel.jar"))
     from(layout.buildDirectory.file("libs/citadel-lib.jar")) { into("lib") }
-    from("dist") { filePermissions { unix("rwxr-xr-x") } }
+    from("dist")
     from("README.md", "SPEC.md")
     from("examples") { into("examples") }
     from("formal") { into("formal") }
@@ -106,5 +115,10 @@ tasks.register<Zip>("bundle") {
     dependsOn(prepareBundle)
     archiveFileName.set("citadel.zip")
     destinationDirectory.set(layout.buildDirectory.dir("distributions"))
-    from(layout.buildDirectory.dir("bundle"))
+    from(layout.buildDirectory.dir("bundle")) { exclude("citadel/citadel", "citadel/citadel.bat") }
+    // Скрипты запуска — исполняемые (права задаются явно, а не берутся с диска).
+    from(layout.buildDirectory.dir("bundle")) {
+        include("citadel/citadel", "citadel/citadel.bat")
+        filePermissions { unix("rwxr-xr-x") }
+    }
 }
