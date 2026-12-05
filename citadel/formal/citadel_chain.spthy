@@ -4,8 +4,8 @@
  *
  * Модель смены ключей (citadel_ratchet.spthy) доказывает секретность начального ключа цепочки
  * каждого хода. Здесь — что происходит дальше, внутри хода:
- *  - отправитель шлёт сколько угодно сообщений подряд: ключ сообщения mkf(ck), следующий
- *    ключ цепочки ckf(ck) (в коде — два разных KMAC256 от ck); старый ключ стирается;
+ *  - отправитель шлёт сколько угодно сообщений подряд: из ключа цепочки ck — ключ сообщения
+ *    mkf(ck) и следующий ключ ckf(ck) (в коде — два разных KMAC256 от ck); старый стирается;
  *  - получатель принимает их в любом порядке: при пропуске он продвигает цепочку и хранит
  *    ключи пропущенных сообщений (skipped), ключ стирается при использовании;
  *  - противник управляет сетью, теряет и переставляет сообщения и может украсть состояние
@@ -22,56 +22,61 @@ builtins: symmetric-encryption
 /* mkf — ключ сообщения, ckf — следующий ключ цепочки; друг из друга не выводятся. */
 functions: mkf/1, ckf/1
 
+/*
+ * В состоянии хранится вход x, а текущий ключ цепочки — ckf(x). Так форма украденного
+ * значения задана явно (иначе доказатель бесконечно перебирает варианты его разбора).
+ */
+
 /* ---------- Начало хода: ключ цепочки (его секретность — в citadel_ratchet.spthy) ---------- */
 
 rule Start:
-    [ Fr(~cid), Fr(~ck) ]
+    [ Fr(~cid), Fr(~seed) ]
   --[ Start(~cid) ]->
-    [ SendSt(~cid, ~ck), RecvSt(~cid, ~ck)
-    , !SendLeak(~cid, ~ck), !RecvLeak(~cid, ~ck), !StartLeak(~cid, ~ck) ]
+    [ SendSt(~cid, ~seed), RecvSt(~cid, ~seed)
+    , !SendLeak(~cid, ~seed), !RecvLeak(~cid, ~seed), !StartLeak(~cid, ~seed) ]
 
-rule Reveal_Start: [ !StartLeak(cid, ck) ] --[ RevStart(cid) ]-> [ Out(ck) ]
+rule Reveal_Start: [ !StartLeak(cid, x) ] --[ RevStart(cid) ]-> [ Out(ckf(x)) ]
 
 /* ---------- Отправитель ---------- */
 
 rule Send:
-    [ SendSt(cid, ck), Fr(~m) ]
-  --[ Sent(cid, ~m, ck), SendUse(cid, ck) ]->
-    [ SendSt(cid, ckf(ck)), !SendLeak(cid, ckf(ck))      /* ck стёрт */
-    , Out(senc(~m, mkf(ck))) ]
+    [ SendSt(cid, x), Fr(~m) ]
+  --[ Sent(cid, ~m, x), SendUse(cid, x) ]->
+    [ SendSt(cid, ckf(x)), !SendLeak(cid, ckf(x))        /* ckf(x) стёрт, дальше ckf(ckf(x)) */
+    , Out(senc(~m, mkf(ckf(x)))) ]
 
 /* ---------- Получатель: по порядку, с пропуском и из пропущенных ---------- */
 
 rule Recv:
-    [ RecvSt(cid, ck), In(senc(m, mkf(ck))) ]
-  --[ Recv(cid, m), RecvUse(cid, ck) ]->
-    [ RecvSt(cid, ckf(ck)), !RecvLeak(cid, ckf(ck)) ]
+    [ RecvSt(cid, x), In(senc(m, mkf(ckf(x)))) ]
+  --[ Recv(cid, m), RecvUse(cid, x) ]->
+    [ RecvSt(cid, ckf(x)), !RecvLeak(cid, ckf(x)) ]
 
 rule Skip:
-    [ RecvSt(cid, ck) ]
-  --[ RecvUse(cid, ck), Skipped(cid, mkf(ck)) ]->
-    [ RecvSt(cid, ckf(ck)), !RecvLeak(cid, ckf(ck))
-    , SkippedKey(cid, mkf(ck)), !SkipLeak(cid, mkf(ck)) ]
+    [ RecvSt(cid, x) ]
+  --[ RecvUse(cid, x), Skipped(cid, x) ]->
+    [ RecvSt(cid, ckf(x)), !RecvLeak(cid, ckf(x))
+    , SkippedKey(cid, x), !SkipLeak(cid, x) ]
 
 rule Recv_Skipped:
-    [ SkippedKey(cid, mk), In(senc(m, mk)) ]
-  --[ Recv(cid, m), SkipUse(cid, mk) ]->
+    [ SkippedKey(cid, x), In(senc(m, mkf(ckf(x)))) ]
+  --[ Recv(cid, m), SkipUse(cid, x) ]->
     [ ]                                                    /* ключ пропущенного стёрт */
 
 /* ---------- Кража (читает постоянную копию; ограничения — пока значение ещё хранится) ---------- */
 
-rule Reveal_Send: [ !SendLeak(cid, ck) ] --[ RevSend(cid, ck) ]-> [ Out(ck) ]
-rule Reveal_Recv: [ !RecvLeak(cid, ck) ] --[ RevRecv(cid, ck) ]-> [ Out(ck) ]
-rule Reveal_Skip: [ !SkipLeak(cid, mk) ] --[ RevSkip(cid, mk) ]-> [ Out(mk) ]
+rule Reveal_Send: [ !SendLeak(cid, x) ] --[ RevSend(cid, x) ]-> [ Out(ckf(x)) ]
+rule Reveal_Recv: [ !RecvLeak(cid, x) ] --[ RevRecv(cid, x) ]-> [ Out(ckf(x)) ]
+rule Reveal_Skip: [ !SkipLeak(cid, x) ] --[ RevSkip(cid, x) ]-> [ Out(mkf(ckf(x))) ]
 
 restriction SendDeleted:
-  "All cid ck #i #j. RevSend(cid, ck) @ #i & SendUse(cid, ck) @ #j ==> #i < #j"
+  "All cid x #i #j. RevSend(cid, x) @ #i & SendUse(cid, x) @ #j ==> #i < #j"
 
 restriction RecvDeleted:
-  "All cid ck #i #j. RevRecv(cid, ck) @ #i & RecvUse(cid, ck) @ #j ==> #i < #j"
+  "All cid x #i #j. RevRecv(cid, x) @ #i & RecvUse(cid, x) @ #j ==> #i < #j"
 
 restriction SkipDeleted:
-  "All cid mk #i #j. RevSkip(cid, mk) @ #i & SkipUse(cid, mk) @ #j ==> #i < #j"
+  "All cid x #i #j. RevSkip(cid, x) @ #i & SkipUse(cid, x) @ #j ==> #i < #j"
 
 /* ---------- Свойства ---------- */
 
@@ -94,10 +99,10 @@ lemma executable:
  * Кража после отправки и после приёма не помогает: ключи цепочки идут только вперёд.
  */
 lemma chain_forward_secrecy [use_induction]:
-  "All cid m ck #i #j. Sent(cid, m, ck) @ #i & K(m) @ #j ==>
+  "All cid m x #i #j. Sent(cid, m, x) @ #i & K(m) @ #j ==>
       (Ex #t. RevStart(cid) @ #t)
     | (Ex c #t. RevSend(cid, c) @ #t & #t < #i)
     | (Ex c #t. RevRecv(cid, c) @ #t & not (Ex #r. Recv(cid, m) @ #r & #r < #t))
-    | (Ex #t. RevSkip(cid, mkf(ck)) @ #t)"
+    | (Ex #t. RevSkip(cid, x) @ #t)"
 
 end
