@@ -51,13 +51,18 @@ rule Publish_Prekeys:
   --[ Published($B, ~spk, ~opk) ]->
     [ !Spk($B, ~spk)
     , Opk($B, ~opk)                      /* линейный факт: исчезает при использовании */
+    , !OpkSecret($B, ~opk)               /* для модели кражи (см. ограничение OpkDeleted) */
     , Out(<body, sign(body, s1), sign(body, s2), sign(body, s3)>)
     ]
 
 rule Reveal_Spk: [ !Spk(B, spk) ] --[ RevSpk(B, spk) ]-> [ Out(spk) ]
 
-/* Одноразовый ключ можно украсть, только пока он не использован. */
-rule Reveal_Opk: [ Opk(B, opk) ] --[ RevOpk(B, opk) ]-> [ Opk(B, opk), Out(opk) ]
+/*
+ * Одноразовый ключ можно украсть, только пока он не использован (ограничение OpkDeleted).
+ * Правило не забирает и не возвращает сам факт Opk — иначе доказатель уходит в бесконечный
+ * перебор «украли → вернули → украли …».
+ */
+rule Reveal_Opk: [ !OpkSecret(B, opk) ] --[ RevOpk(B, opk) ]-> [ Out(opk) ]
 
 /* ---------- A начинает переписку с B ---------- */
 
@@ -106,6 +111,7 @@ rule Bob_Accept:
     , Eq(verify(g2, tbs, psa2), true)
     , Eq(verify(g3, tbs, psa3), true)
     , BobAccept($B, A, k0, m, ~spk, ~opk)
+    , UseOpk($B, ~opk)
     ]->
     [ ]
 
@@ -116,6 +122,10 @@ restriction Equality:
 
 restriction Inequality:
   "All x #i. Neq(x, x) @ #i ==> F"
+
+/* После использования одноразовый ключ уничтожен: украсть его можно только раньше. */
+restriction OpkDeleted:
+  "All B o #i #j. RevOpk(B, o) @ #i & UseOpk(B, o) @ #j ==> #i < #j"
 
 restriction OnlyOnce:
   "All A #i #j. OnlyOnce(A) @ #i & OnlyOnce(A) @ #j ==> #i = #j"
