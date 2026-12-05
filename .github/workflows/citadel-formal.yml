@@ -27,7 +27,7 @@ jobs:
                 ratchet/forward_secrecy, ratchet/post_compromise_security,
                 bundle/executable, bundle/bundle_authentication, bundle/prekey_secrets,
                 chain/executable, chain/recv_order, chain/chain_key_secret,
-                chain/chain_forward_secrecy]
+                chain/chain_forward_secrecy, "chain/chain_key_secret#12"]
     env:
       TAMARIN_VERSION: "1.10.0"
       # Контрольная сумма официального архива: другой файл — проверка остановится.
@@ -58,8 +58,10 @@ jobs:
           set +e
           maude --version
           file="${{ matrix.lemma }}"; file="${file%%/*}"; lemma="${{ matrix.lemma }}"; lemma="${lemma#*/}"
+          # «лемма#N» — диагностика: доказательство с ограниченной глубиной N, вывод в лог
+          bound=""; case "$lemma" in *#*) bound="--bound=${lemma#*#}"; lemma="${lemma%%#*}";; esac
           echo "LEMMA=$lemma" >> "$GITHUB_ENV"
-          timeout 20m ./tamarin-prover --prove="$lemma" --derivcheck-timeout=300 \
+          timeout 20m ./tamarin-prover --prove="$lemma" $bound --derivcheck-timeout=300 \
             "citadel/formal/citadel_${file}.spthy" --output=proof.spthy +RTS -N -M12G -RTS > proof.log 2>&1
           code=$?
           set -e
@@ -69,6 +71,11 @@ jobs:
           if [ $code -eq 124 ]; then echo "::error::${{ matrix.lemma }}: не уложилось в 20 минут"; exit 1; fi
           # Смотрим только строку своей леммы (остальные в этом прогоне не запускались).
           line=$(grep -E "^ *${lemma} \(" proof.log | tail -1)
+          if [ -n "$bound" ] && [ -f proof.spthy ]; then
+            echo "----- ход доказательства (диагностика) -----"
+            awk -v l="lemma $lemma" 'index($0, l)==1{f=1} f{print} f && /^qed|^end/{exit}' proof.spthy | head -400
+            exit 0
+          fi
           if echo "$line" | grep -q falsified && [ -f proof.spthy ]; then
             echo "----- найденная атака -----"
             awk -v l="lemma $lemma" 'index($0, l)==1{f=1} f{print} f && /^qed|^end/{exit}' proof.spthy | head -300
@@ -81,7 +88,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: tamarin-${{ env.LEMMA }}-${{ strategy.job-index }}
+          name: tamarin-${{ strategy.job-index }}
           path: |
             proof.log
             proof.spthy
