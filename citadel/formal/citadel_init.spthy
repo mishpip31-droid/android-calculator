@@ -12,7 +12,7 @@
  *    Подделка набора здесь не моделируется — на свойства ниже она не влияет: B принимает
  *    только шифротексты на свои настоящие spk и opk;
  *  - ключ K0 — хеш всех шести секретов и всех шести шифротекстов (склейка «комбайнер»);
- *  - A подписывает заголовок тремя подписями, подписи лежат внутри шифра.
+ *  - A подписывает заголовок и хеш текста тремя подписями, подписи лежат внутри шифра.
  *
  * Противник (Долев—Яо) управляет сетью и может украсть любой ключ по отдельности.
  *
@@ -78,7 +78,7 @@ rule Alice_Start:
     c6 = aenc(~x6, opkpub)
     hdr = <c1, c2, c3, c4, c5, c6>
     k0 = kdf(<~x1, ~x2, ~x3, ~x4, ~x5, ~x6, hdr, $B>)
-    tbs = <'init', hdr>
+    tbs = <'init', hdr, h(~m)>             /* подписан и заголовок, и текст */
   in
     [ !Ltk($A, a1, a2, a3, a4, as1, as2, as3)
     , !Pk($B, pk1B, pk2B, pk3B, pk4B, ps1B, ps2B, ps3B)
@@ -87,13 +87,13 @@ rule Alice_Start:
     ]
   --[ AliceSent($A, $B, k0, ~m)
     , AliceKeys($B, ~x1, ~x2, ~x3, ~x4, ~x5, ~x6, spkpub, opkpub)
-    , AliceSigned($A, $B, hdr, k0)
+    , AliceSigned($A, $B, hdr, ~m, k0)
     , Neq($A, $B)
     ]->
     [ Out(<hdr, senc(<$A, sign(tbs, as1), sign(tbs, as2), sign(tbs, as3), ~m>, k0)>)
     /* Подписи — ещё и открыто. В коде они под шифром; здесь противник сильнее, поэтому
-       доказанное остаётся верным и для кода. Подпись закрывает только открытый заголовок,
-       так что секретность K0 от этого не страдает. */
+       доказанное остаётся верным и для кода. Подписан заголовок и хеш текста: противник
+       узнаёт лишь h(m), секретность K0 от этого не страдает. */
     , Out(<sign(tbs, as1), sign(tbs, as2), sign(tbs, as3)>) ]
 
 /* ---------- B принимает первое сообщение ---------- */
@@ -103,7 +103,7 @@ rule Bob_Accept:
     hdr = <aenc(x1, pk(k1)), aenc(x2, pk(k2)), aenc(x3, pk(k3)), aenc(x4, pk(k4)),
            aenc(x5, pk(~spk)), aenc(x6, pk(~opk))>
     k0 = kdf(<x1, x2, x3, x4, x5, x6, hdr, $B>)
-    tbs = <'init', hdr>
+    tbs = <'init', hdr, h(m)>
   in
     [ !Ltk($B, k1, k2, k3, k4, s1, s2, s3)
     , !Spk($B, ~spk)
@@ -115,7 +115,7 @@ rule Bob_Accept:
     , Eq(verify(g2, tbs, psa2), true)
     , Eq(verify(g3, tbs, psa3), true)
     , BobAccept($B, A, k0, m, ~spk, ~opk)
-    , BobSig(A, hdr)
+    , BobSig(A, hdr, m)
     , UseOpk($B, ~opk)
     ]->
     [ ]
@@ -170,16 +170,16 @@ lemma x6_secret [reuse]:
 /* Каждая подпись по отдельности: принятую подпись A под заголовком создала сама A,
    либо противник украл именно этот ключ подписи. */
 lemma sig1_origin [reuse]:
-  "All A h #i. BobSig(A, h) @ #i ==>
-      (Ex B k #j. AliceSigned(A, B, h, k) @ #j & #j < #i) | (Ex #r. RevSig1(A) @ #r)"
+  "All A h m #i. BobSig(A, h, m) @ #i ==>
+      (Ex B k #j. AliceSigned(A, B, h, m, k) @ #j & #j < #i) | (Ex #r. RevSig1(A) @ #r)"
 
 lemma sig2_origin [reuse]:
-  "All A h #i. BobSig(A, h) @ #i ==>
-      (Ex B k #j. AliceSigned(A, B, h, k) @ #j & #j < #i) | (Ex #r. RevSig2(A) @ #r)"
+  "All A h m #i. BobSig(A, h, m) @ #i ==>
+      (Ex B k #j. AliceSigned(A, B, h, m, k) @ #j & #j < #i) | (Ex #r. RevSig2(A) @ #r)"
 
 lemma sig3_origin [reuse]:
-  "All A h #i. BobSig(A, h) @ #i ==>
-      (Ex B k #j. AliceSigned(A, B, h, k) @ #j & #j < #i) | (Ex #r. RevSig3(A) @ #r)"
+  "All A h m #i. BobSig(A, h, m) @ #i ==>
+      (Ex B k #j. AliceSigned(A, B, h, m, k) @ #j & #j < #i) | (Ex #r. RevSig3(A) @ #r)"
 
 /* Модель рабочая: честная переписка возможна без единой кражи. */
 lemma executable:
@@ -201,17 +201,14 @@ lemma initiator_authentication [reuse]:
       (Ex m2 #j. AliceSent(A, B, k, m2) @ #j & #j < #i)
     | (Ex #x #y #z. RevSig1(A) @ #x & RevSig2(A) @ #y & RevSig3(A) @ #z)"
 
-/* Подлинность текста: подменить первое сообщение можно, только украв все три подписи A
-   или ВСЕ ключи B (тогда противник знает K0 и сам перешифрует текст под подписанным заголовком). */
+/* Подлинность текста: подписи закрывают и сам текст, поэтому подменить первое сообщение
+   можно, только украв все три ключа подписи A — кража ключей B не помогает. */
 lemma message_authentication:
   "All A B k m spk opk #i.
       BobAccept(B, A, k, m, spk, opk) @ #i
     ==>
       (Ex #j. AliceSent(A, B, k, m) @ #j & #j < #i)
-    | (Ex #x #y #z. RevSig1(A) @ #x & RevSig2(A) @ #y & RevSig3(A) @ #z)
-    | (Ex #a #b #c #d #e #f.
-            RevKem1(B) @ #a & RevKem2(B) @ #b & RevKem3(B) @ #c & RevKem4(B) @ #d
-          & RevSpk(B, spk) @ #e & RevOpk(B, opk) @ #f & #f < #i)"
+    | (Ex #x #y #z. RevSig1(A) @ #x & RevSig2(A) @ #y & RevSig3(A) @ #z)"
 
 /*
  * Секретность ключа первого сообщения. Противник узнаёт K0, только если

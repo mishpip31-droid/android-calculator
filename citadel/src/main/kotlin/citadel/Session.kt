@@ -195,8 +195,10 @@ class Session private constructor(private var st: State) {
             val (mk, next) = chainStep(init.chain)
             init.chain.fill(0)
 
-            val digest = initDigest(header)
-            val inner = Out().raw(Prim.sha3(256, me.publicKeys.kemPart)).bytes(me.publicKeys.sigPart)
+            val senderKem = Prim.sha3(256, me.publicKeys.kemPart)
+            // Подпись закрывает заголовок, личность отправителя и сам текст первого сообщения.
+            val digest = initDigest(header, senderKem, firstMessage)
+            val inner = Out().raw(senderKem).bytes(me.publicKeys.sigPart)
             inner.u8(HybridSig.ALL.size)
             for (s in HybridSig.ALL) inner.u8(s.id).bytes(s.sign(me.sig.getValue(s), digest))
             inner.bytes(blockPad(firstMessage, BLOCK))
@@ -294,7 +296,7 @@ class Session private constructor(private var st: State) {
             }
             val message = blockUnpad(ir.bytes())
             ir.end()
-            val digest = initDigest(header)
+            val digest = initDigest(header, kemHash, message)
             val ok = sigs.keys == HybridSig.ALL.toSet() &&
                 HybridSig.ALL.all { s -> s.verify(sigKeys.getValue(s), digest, sigs.getValue(s)) }
             if (!ok) throw CitadelException("Подпись отправителя неверна")
@@ -484,8 +486,8 @@ class Session private constructor(private var st: State) {
             Prim.kmac256(ck, "Citadel-v1/session-message-key", ByteArray(0), 64) to
                 Prim.kmac256(ck, "Citadel-v1/session-chain", ByteArray(0), 32)
 
-        private fun initDigest(header: ByteArray) =
-            Prim.sha3(512, Prim.lp(Prim.utf8("Citadel-v1/session-init"), header))
+        private fun initDigest(header: ByteArray, senderKem: ByteArray, message: ByteArray) =
+            Prim.sha3(512, Prim.lp(Prim.utf8("Citadel-v1/session-init-msg"), header, senderKem, message))
 
         private fun newPair(): Pair2 = RatchetKem.generate().let { Pair2(it.first, it.second) }
 
