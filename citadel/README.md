@@ -30,7 +30,8 @@
 ```bash
 ./gradlew test        # тесты, официальные векторы RFC 8452 / RFC 8439 / FIPS-197 / BIP39 и фаззинг
 FUZZ_ITERATIONS=100000 ./gradlew test --tests citadel.FuzzTest   # долгий фаззинг
-tamarin-prover --prove formal/citadel_init.spthy                  # формальная модель (нужен Tamarin)
+tamarin-prover --prove formal/citadel_init.spthy                  # формальные модели (нужен Tamarin)
+tamarin-prover --prove formal/citadel_ratchet.spthy
 ./gradlew bundle      # build/distributions/citadel.zip — архив как выше
 ```
 
@@ -184,6 +185,7 @@ Citadel.sign(File("video.mp4").inputStream(), alice)          // подпись 
 ## Честно о пределах
 
 Цитадель защищает данные в пути и в хранилище. Она не спасёт, если заражено само устройство
-или пароль подсмотрен. Начало переписки формально доказано в Tamarin (SPEC.md, раздел 9). Независимого аудита
+или пароль подсмотрен. Начало переписки и смена ключей на каждом ходу формально доказаны в Tamarin
+(SPEC.md, раздел 9). Независимого аудита
 пока не было; ограничения версии 1 — в
 [SPEC.md](SPEC.md#10-ограничения-версии-1).
