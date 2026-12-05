@@ -17,8 +17,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lemma: [executable, x1_secret, x2_secret, x3_secret, x4_secret, x5_secret, x6_secret, sig1_origin, sig2_origin, sig3_origin,
-                initiator_authentication, message_authentication, init_key_secrecy]
+        # «файл/лемма»: citadel_init — начало переписки, citadel_ratchet — смена ключей на каждом ходу
+        lemma: [init/executable, init/x1_secret, init/x2_secret, init/x3_secret, init/x4_secret,
+                init/x5_secret, init/x6_secret, init/sig1_origin, init/sig2_origin, init/sig3_origin,
+                init/initiator_authentication, init/message_authentication, init/init_key_secrecy,
+                ratchet/executable, ratchet/ratchet_key_secret, ratchet/encap_secret,
+                ratchet/forward_secrecy, ratchet/post_compromise_security]
     env:
       TAMARIN_VERSION: "1.10.0"
       # Контрольная сумма официального архива: другой файл — проверка остановится.
@@ -48,8 +52,10 @@ jobs:
         run: |
           set +e
           maude --version
-          timeout 20m ./tamarin-prover --prove=${{ matrix.lemma }} --derivcheck-timeout=300 \
-            citadel/formal/citadel_init.spthy +RTS -N -RTS > proof.log 2>&1
+          file="${{ matrix.lemma }}"; file="${file%%/*}"; lemma="${{ matrix.lemma }}"; lemma="${lemma#*/}"
+          echo "LEMMA=$lemma" >> "$GITHUB_ENV"
+          timeout 20m ./tamarin-prover --prove="$lemma" --derivcheck-timeout=300 \
+            "citadel/formal/citadel_${file}.spthy" +RTS -N -RTS > proof.log 2>&1
           code=$?
           set -e
           echo "----- summary -----"
@@ -57,7 +63,7 @@ jobs:
           tail -40 proof.log
           if [ $code -eq 124 ]; then echo "::error::${{ matrix.lemma }}: не уложилось в 20 минут"; exit 1; fi
           # Смотрим только строку своей леммы (остальные в этом прогоне не запускались).
-          line=$(grep -E "^ *${{ matrix.lemma }} \(" proof.log | tail -1)
+          line=$(grep -E "^ *${lemma} \(" proof.log | tail -1)
           echo "Результат: $line"
           if grep -q "wellformedness check failed" proof.log; then echo "::error::модель не прошла проверку корректности"; exit 1; fi
           if grep -q "unsupported version" proof.log; then echo "::error::неподдерживаемая версия Maude"; exit 1; fi
@@ -66,5 +72,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: tamarin-${{ matrix.lemma }}
+          name: tamarin-${{ env.LEMMA }}-${{ strategy.job-index }}
           path: proof.log
