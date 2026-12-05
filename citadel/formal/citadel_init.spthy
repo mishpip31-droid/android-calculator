@@ -30,7 +30,7 @@ functions: kdf/1
 
 rule Register:
     [ Fr(~k1), Fr(~k2), Fr(~k3), Fr(~k4), Fr(~s1), Fr(~s2), Fr(~s3) ]
-  --[ OnlyOnce($A) ]->
+  --[ OnlyOnce($A), SigKeys($A, ~s1, ~s2, ~s3) ]->
     [ !Ltk($A, ~k1, ~k2, ~k3, ~k4, ~s1, ~s2, ~s3)
     , !Pk($A, pk(~k1), pk(~k2), pk(~k3), pk(~k4), pk(~s1), pk(~s2), pk(~s3))
     , Out(<$A, pk(~k1), pk(~k2), pk(~k3), pk(~k4), pk(~s1), pk(~s2), pk(~s3)>)
@@ -167,19 +167,19 @@ lemma x6_secret [reuse]:
       AliceKeys(B, x1, x2, x3, x4, x5, x6, sp, op) @ #i & K(x6) @ #j
     ==> Ex opk #r. RevOpk(B, opk) @ #r & op = pk(opk)"
 
-/* Каждая подпись по отдельности: принятую подпись A под заголовком создала сама A,
-   либо противник украл именно этот ключ подписи. */
+/* Каждая подпись по отдельности: подпись A под заголовком «init» мог получить противник,
+   только если её создала сама A или украден именно этот ключ подписи. */
 lemma sig1_origin [reuse]:
-  "All A h #i. BobSig(A, h) @ #i ==>
-      (Ex B k #j. AliceSigned(A, B, h, k) @ #j & #j < #i) | (Ex #r. RevSig1(A) @ #r)"
+  "All A s1 s2 s3 h #r #k. SigKeys(A, s1, s2, s3) @ #r & K(sign(<'init', h>, s1)) @ #k ==>
+      (Ex B k0 #j. AliceSigned(A, B, h, k0) @ #j & #j < #k) | (Ex #x. RevSig1(A) @ #x)"
 
 lemma sig2_origin [reuse]:
-  "All A h #i. BobSig(A, h) @ #i ==>
-      (Ex B k #j. AliceSigned(A, B, h, k) @ #j & #j < #i) | (Ex #r. RevSig2(A) @ #r)"
+  "All A s1 s2 s3 h #r #k. SigKeys(A, s1, s2, s3) @ #r & K(sign(<'init', h>, s2)) @ #k ==>
+      (Ex B k0 #j. AliceSigned(A, B, h, k0) @ #j & #j < #k) | (Ex #x. RevSig2(A) @ #x)"
 
 lemma sig3_origin [reuse]:
-  "All A h #i. BobSig(A, h) @ #i ==>
-      (Ex B k #j. AliceSigned(A, B, h, k) @ #j & #j < #i) | (Ex #r. RevSig3(A) @ #r)"
+  "All A s1 s2 s3 h #r #k. SigKeys(A, s1, s2, s3) @ #r & K(sign(<'init', h>, s3)) @ #k ==>
+      (Ex B k0 #j. AliceSigned(A, B, h, k0) @ #j & #j < #k) | (Ex #x. RevSig3(A) @ #x)"
 
 /* Модель рабочая: честная переписка возможна без единой кражи. */
 lemma executable:
