@@ -102,7 +102,7 @@ lemma encap_secret [reuse]:
 /* Модель рабочая: три хода подряд (A ← B → A → B) без единой кражи. */
 lemma executable:
   exists-trace
-  "Ex sid m1 m2 m3 p1 p2 p3 r1 r2 r3 t1 t2 t3 q1 q2 q3 #a #b #c #d #e #f.
+  "Ex sid m1 m2 m3 p1 p2 p3 r1 t1 t2 t3 q1 q2 q3 #a #b #c #d #e #f.
       Sent(sid, 'B', m1, p1, r1, t1) @ #a & Recv(sid, 'A', m1, p1, q1) @ #b
     & Sent(sid, 'A', m2, p2, q1, t2) @ #c & Recv(sid, 'B', m2, p2, q2) @ #d
     & Sent(sid, 'B', m3, p3, q2, t3) @ #e & Recv(sid, 'A', m3, p3, q3) @ #f
