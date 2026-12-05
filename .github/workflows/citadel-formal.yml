@@ -56,7 +56,7 @@ jobs:
           file="${{ matrix.lemma }}"; file="${file%%/*}"; lemma="${{ matrix.lemma }}"; lemma="${lemma#*/}"
           echo "LEMMA=$lemma" >> "$GITHUB_ENV"
           timeout 20m ./tamarin-prover --prove="$lemma" --derivcheck-timeout=300 \
-            "citadel/formal/citadel_${file}.spthy" +RTS -N -M12G -RTS > proof.log 2>&1
+            "citadel/formal/citadel_${file}.spthy" --output=proof.spthy +RTS -N -M12G -RTS > proof.log 2>&1
           code=$?
           set -e
           echo "----- summary -----"
@@ -65,6 +65,10 @@ jobs:
           if [ $code -eq 124 ]; then echo "::error::${{ matrix.lemma }}: не уложилось в 20 минут"; exit 1; fi
           # Смотрим только строку своей леммы (остальные в этом прогоне не запускались).
           line=$(grep -E "^ *${lemma} \(" proof.log | tail -1)
+          if echo "$line" | grep -q falsified && [ -f proof.spthy ]; then
+            echo "----- найденная атака -----"
+            awk -v l="lemma $lemma" 'index($0, l)==1{f=1} f{print} f && /^qed|^end/{exit}' proof.spthy | head -300
+          fi
           echo "Результат: $line"
           if grep -q "wellformedness check failed" proof.log; then echo "::error::модель не прошла проверку корректности"; exit 1; fi
           if grep -q "unsupported version" proof.log; then echo "::error::неподдерживаемая версия Maude"; exit 1; fi
@@ -74,4 +78,6 @@ jobs:
         if: always()
         with:
           name: tamarin-${{ env.LEMMA }}-${{ strategy.job-index }}
-          path: proof.log
+          path: |
+            proof.log
+            proof.spthy
