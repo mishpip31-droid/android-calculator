@@ -84,6 +84,10 @@ restriction SkipDeleted:
 lemma recv_order [reuse]:
   "All cid x #j. RecvUse(cid, ckf(x)) @ #j ==> Ex #i. RecvUse(cid, x) @ #i & #i < #j"
 
+/* Отправитель тоже идёт только вперёд: ключ ckf(x) он использует после x. */
+lemma send_order [reuse]:
+  "All cid x #j. SendUse(cid, ckf(x)) @ #j ==> Ex #i. SendUse(cid, x) @ #i & #i < #j"
+
 /*
  * Ключ цепочки, которым отправитель зашифровал сообщение, знает только тот, кто украл
  * начало цепочки, состояние отправителя ДО этого сообщения или состояние получателя ДО того,

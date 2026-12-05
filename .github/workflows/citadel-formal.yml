@@ -26,8 +26,11 @@ jobs:
                 ratchet/chain_key_secret, ratchet/message_secret,
                 ratchet/forward_secrecy, ratchet/post_compromise_security,
                 bundle/executable, bundle/bundle_authentication, bundle/prekey_secrets,
-                chain/executable, chain/recv_order, chain/chain_key_secret,
-                chain/chain_forward_secrecy, "chain/chain_key_secret#12"]
+                chain/executable, chain/recv_order,
+                chain/send_order, chain/chain_forward_secrecy,
+                "chain/chain_key_secret@s", "chain/chain_key_secret@S", "chain/chain_key_secret@C",
+                "chain/chain_key_secret@c", "chain/chain_key_secret@I", "chain/chain_key_secret@i",
+                "chain/chain_key_secret@P", "chain/chain_key_secret@p"]
     env:
       TAMARIN_VERSION: "1.10.0"
       # Контрольная сумма официального архива: другой файл — проверка остановится.
@@ -60,8 +63,10 @@ jobs:
           file="${{ matrix.lemma }}"; file="${file%%/*}"; lemma="${{ matrix.lemma }}"; lemma="${lemma#*/}"
           # «лемма#N» — диагностика: доказательство с ограниченной глубиной N, вывод в лог
           bound=""; case "$lemma" in *#*) bound="--bound=${lemma#*#}"; lemma="${lemma%%#*}";; esac
+          # «лемма@H» — другая стратегия выбора шагов (--heuristic=H)
+          heur=""; case "$lemma" in *@*) heur="--heuristic=${lemma#*@}"; lemma="${lemma%%@*}";; esac
           echo "LEMMA=$lemma" >> "$GITHUB_ENV"
-          timeout 20m ./tamarin-prover --prove="$lemma" $bound --derivcheck-timeout=300 \
+          timeout 20m ./tamarin-prover --prove="$lemma" $bound $heur --derivcheck-timeout=300 \
             "citadel/formal/citadel_${file}.spthy" --output=proof.spthy +RTS -N -M12G -RTS > proof.log 2>&1
           code=$?
           set -e
