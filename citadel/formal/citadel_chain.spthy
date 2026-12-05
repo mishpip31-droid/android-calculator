@@ -4,12 +4,18 @@
  *
  * Модель смены ключей (citadel_ratchet.spthy) доказывает секретность начального ключа цепочки
  * каждого хода. Здесь — что происходит дальше, внутри хода:
- *  - отправитель шлёт сколько угодно сообщений подряд: из ключа цепочки ck — ключ сообщения
- *    mkf(ck) и следующий ключ ckf(ck) (в коде — два разных KMAC256 от ck); старый стирается;
+ *  - отправитель шлёт сколько угодно сообщений подряд: из ключа цепочки ck_n — ключ сообщения
+ *    mk(ck_n) и следующий ключ ck_{n+1} (в коде — два разных KMAC256 от ck_n); старый стирается;
  *  - получатель принимает их в любом порядке: при пропуске он продвигает цепочку и хранит
  *    ключи пропущенных сообщений (skipped), ключ стирается при использовании;
  *  - противник управляет сетью, теряет и переставляет сообщения и может украсть состояние
  *    отправителя, получателя и любые сохранённые ключи пропущенных сообщений в любой момент.
+ *
+ * Как смоделирована цепочка. Ключ номер n — ck(c, n), где c — секретное начало цепочки
+ * (свежее значение), n — номер. Шаг KDF «ck_n → ck_{n+1}» может сделать любой, у кого есть ck_n,
+ * в том числе противник (правило Adv_Advance); обратного шага нет — это и есть односторонность
+ * KMAC. Явный номер вместо вложенных ckf(ckf(...)) позволяет доказателю рассуждать по индукции
+ * «от n к n−1», а не перебирать цепочку бесконечно.
  *
  * Запуск:  tamarin-prover --prove citadel_chain.spthy
  */
@@ -17,112 +23,117 @@
 theory Citadel_Chain
 begin
 
-builtins: symmetric-encryption
+builtins: symmetric-encryption, natural-numbers
 
-/* mkf — ключ сообщения, ckf — следующий ключ цепочки; друг из друга не выводятся. */
-functions: mkf/1, ckf/1
-
-/*
- * В состоянии хранится вход x, а текущий ключ цепочки — ckf(x). Так форма украденного
- * значения задана явно (иначе доказатель бесконечно перебирает варианты его разбора).
- */
+/* ck(c, n) — ключ цепочки номер n, mk — ключ сообщения из ключа цепочки. */
+functions: ck/2, mk/1
 
 /* ---------- Начало хода: ключ цепочки (его секретность — в citadel_ratchet.spthy) ---------- */
 
 rule Start:
-    [ Fr(~cid), Fr(~seed) ]
-  --[ Start(~cid) ]->
-    [ SendSt(~cid, ~seed), RecvSt(~cid, ~seed)
-    , !SendLeak(~cid, ~seed), !RecvLeak(~cid, ~seed), !StartLeak(~cid, ~seed) ]
+    [ Fr(~c) ]
+  --[ Start(~c) ]->
+    [ SendSt(~c, %1), RecvSt(~c, %1)
+    , !SendLeak(~c, %1), !RecvLeak(~c, %1), !StartLeak(~c) ]
 
-rule Reveal_Start: [ !StartLeak(cid, x) ] --[ RevStart(cid) ]-> [ Out(ckf(x)) ]
+rule Reveal_Start: [ !StartLeak(c) ] --[ RevStart(c) ]-> [ Out(ck(c, %1)) ]
 
-/* ---------- Отправитель ---------- */
+/* Шаг KDF вперёд доступен всем, у кого есть ключ цепочки. Назад — никому. */
+rule Adv_Advance: [ In(ck(c, %n)) ] --[ ]-> [ Out(ck(c, %n %+ %1)) ]
+
+/* ---------- Отправитель: сообщение n шифруется ключом mk(ck_n), затем ck_n стирается ---------- */
 
 rule Send:
-    [ SendSt(cid, x), Fr(~m) ]
-  --[ Sent(cid, ~m, x), SendUse(cid, x) ]->
-    [ SendSt(cid, ckf(x)), !SendLeak(cid, ckf(x))        /* ckf(x) стёрт, дальше ckf(ckf(x)) */
-    , Out(senc(~m, mkf(ckf(x)))) ]
+    [ SendSt(c, %n), Fr(~m) ]
+  --[ Sent(c, ~m, %n), SendUse(c, %n) ]->
+    [ SendSt(c, %n %+ %1), !SendLeak(c, %n %+ %1), Out(senc(~m, mk(ck(c, %n)))) ]
 
 /* ---------- Получатель: по порядку, с пропуском и из пропущенных ---------- */
 
 rule Recv:
-    [ RecvSt(cid, x), In(senc(m, mkf(ckf(x)))) ]
-  --[ Recv(cid, m), RecvUse(cid, x) ]->
-    [ RecvSt(cid, ckf(x)), !RecvLeak(cid, ckf(x)) ]
+    [ RecvSt(c, %n), In(senc(m, mk(ck(c, %n)))) ]
+  --[ Recv(c, m), RecvUse(c, %n) ]->
+    [ RecvSt(c, %n %+ %1), !RecvLeak(c, %n %+ %1) ]
 
 rule Skip:
-    [ RecvSt(cid, x) ]
-  --[ RecvUse(cid, x), Skipped(cid, x) ]->
-    [ RecvSt(cid, ckf(x)), !RecvLeak(cid, ckf(x))
-    , SkippedKey(cid, x), !SkipLeak(cid, x) ]
+    [ RecvSt(c, %n) ]
+  --[ RecvUse(c, %n) ]->
+    [ RecvSt(c, %n %+ %1), !RecvLeak(c, %n %+ %1)
+    , SkippedKey(c, %n), !SkipLeak(c, %n) ]
 
 rule Recv_Skipped:
-    [ SkippedKey(cid, x), In(senc(m, mkf(ckf(x)))) ]
-  --[ Recv(cid, m), SkipUse(cid, x) ]->
+    [ SkippedKey(c, %n), In(senc(m, mk(ck(c, %n)))) ]
+  --[ Recv(c, m), SkipUse(c, %n) ]->
     [ ]                                                    /* ключ пропущенного стёрт */
 
-/* ---------- Кража (читает постоянную копию; ограничения — пока значение ещё хранится) ---------- */
-
-rule Reveal_Send: [ !SendLeak(cid, x) ] --[ RevSend(cid, x) ]-> [ Out(ckf(x)) ]
-rule Reveal_Recv: [ !RecvLeak(cid, x) ] --[ RevRecv(cid, x) ]-> [ Out(ckf(x)) ]
-rule Reveal_Skip: [ !SkipLeak(cid, x) ] --[ RevSkip(cid, x) ]-> [ Out(mkf(ckf(x))) ]
+/*
+ * ---------- Кража ----------
+ * RevSend(c, k) — украдено состояние отправителя, когда он стоял на сообщении k (ещё не отправил
+ * его); RevRecv(c, k) — состояние получателя, когда он ещё не дошёл до сообщения k;
+ * RevSkip(c, n) — сохранённый ключ пропущенного сообщения n. Ограничения ниже: кража возможна,
+ * только пока значение ещё хранится (до его использования и стирания).
+ */
+rule Reveal_Send: [ !SendLeak(c, %n) ] --[ RevSend(c, %n) ]-> [ Out(ck(c, %n)) ]
+rule Reveal_Recv: [ !RecvLeak(c, %n) ] --[ RevRecv(c, %n) ]-> [ Out(ck(c, %n)) ]
+rule Reveal_Skip: [ !SkipLeak(c, %n) ] --[ RevSkip(c, %n) ]-> [ Out(mk(ck(c, %n))) ]
 
 restriction SendDeleted:
-  "All cid x #i #j. RevSend(cid, x) @ #i & SendUse(cid, x) @ #j ==> #i < #j"
+  "All c n #i #j. RevSend(c, n) @ #i & SendUse(c, n) @ #j ==> #i < #j"
 
 restriction RecvDeleted:
-  "All cid x #i #j. RevRecv(cid, x) @ #i & RecvUse(cid, x) @ #j ==> #i < #j"
+  "All c n #i #j. RevRecv(c, n) @ #i & RecvUse(c, n) @ #j ==> #i < #j"
 
 restriction SkipDeleted:
-  "All cid x #i #j. RevSkip(cid, x) @ #i & SkipUse(cid, x) @ #j ==> #i < #j"
+  "All c n #i #j. RevSkip(c, n) @ #i & SkipUse(c, n) @ #j ==> #i < #j"
 
 /* ---------- Вспомогательные леммы ---------- */
 
-/* Получатель идёт по цепочке только вперёд: ключ ckf(x) он использует после x. */
-lemma recv_order [reuse]:
-  "All cid x #j. RecvUse(cid, ckf(x)) @ #j ==> Ex #i. RecvUse(cid, x) @ #i & #i < #j"
-
-/* Отправитель тоже идёт только вперёд: ключ ckf(x) он использует после x. */
-lemma send_order [reuse]:
-  "All cid x #j. SendUse(cid, ckf(x)) @ #j ==> Ex #i. SendUse(cid, x) @ #i & #i < #j"
-
 /*
- * Ключ цепочки, которым отправитель зашифровал сообщение, знает только тот, кто украл
- * начало цепочки, состояние отправителя ДО этого сообщения или состояние получателя ДО того,
- * как получатель дошёл до этого ключа. Доказывается по индукции вдоль цепочки.
+ * Ключ цепочки номер n знает только тот, кто украл начало цепочки или состояние отправителя
+ * либо получателя на сообщении с номером не больше n. Доказывается индукцией по n.
  */
 lemma chain_key_secret [use_induction, reuse]:
-  "All cid x #i #j. SendUse(cid, x) @ #i & K(ckf(x)) @ #j ==>
-      (Ex #t. RevStart(cid) @ #t)
-    | (Ex c #t. RevSend(cid, c) @ #t & #t < #i)
-    | (Ex c #t. RevRecv(cid, c) @ #t & not (Ex #u. RecvUse(cid, x) @ #u & #u < #t))"
+  "All c %n #a #j. Start(c) @ #a & K(ck(c, %n)) @ #j ==>
+      (Ex #t. RevStart(c) @ #t)
+    | (Ex %k #t. RevSend(c, %k) @ #t & (%k << %n | %k = %n))
+    | (Ex %k #t. RevRecv(c, %k) @ #t & (%k << %n | %k = %n))"
+
+/* Каждое сообщение принадлежит начатой цепочке. */
+lemma started [use_induction, reuse]:
+  "All c m %n #i. Sent(c, m, %n) @ #i ==> Ex #a. Start(c) @ #a"
+
+/* Ключ сообщения n: то же, что для ключа цепочки, плюс кража сохранённого ключа именно n. */
+lemma message_key_secret [reuse]:
+  "All c %n #a #j. Start(c) @ #a & K(mk(ck(c, %n))) @ #j ==>
+      (Ex #t. RevStart(c) @ #t)
+    | (Ex %k #t. RevSend(c, %k) @ #t & (%k << %n | %k = %n))
+    | (Ex %k #t. RevRecv(c, %k) @ #t & (%k << %n | %k = %n))
+    | (Ex #t. RevSkip(c, %n) @ #t)"
 
 /* ---------- Свойства ---------- */
 
 /* Модель рабочая: два сообщения, второе приходит первым (пропуск и приём из пропущенных). */
 lemma executable:
   exists-trace
-  "Ex cid m1 m2 x1 x2 #a #b #d #e.
-      Sent(cid, m1, x1) @ #a & Sent(cid, m2, x2) @ #b & #a < #b
-    & Recv(cid, m2) @ #d & Recv(cid, m1) @ #e & #d < #e
+  "Ex c m1 m2 n1 n2 #a #b #d #e.
+      Sent(c, m1, n1) @ #a & Sent(c, m2, n2) @ #b & #a < #b
+    & Recv(c, m2) @ #d & Recv(c, m1) @ #e & #d < #e
     & not (Ex y #r. RevStart(y) @ #r) & not (Ex y k #r. RevSend(y, k) @ #r)
     & not (Ex y k #r. RevRecv(y, k) @ #r) & not (Ex y k #r. RevSkip(y, k) @ #r)"
 
 /*
- * Прямая секретность внутри хода. Сообщение раскрывается, только если украдено:
+ * Прямая секретность внутри хода. Сообщение номер n раскрывается, только если украдено:
  *  - начало цепочки (это уже свойство citadel_ratchet), или
- *  - состояние отправителя ДО отправки этого сообщения, или
- *  - состояние получателя ДО того, как он дошёл до этого сообщения, или
+ *  - состояние отправителя ДО отправки сообщения n (он стоял на сообщении k ≤ n), или
+ *  - состояние получателя ДО того, как он дошёл до сообщения n (стоял на k ≤ n), или
  *  - сохранённый ключ именно этого пропущенного сообщения (пока оно не принято).
  * Кража после отправки и после приёма не помогает: ключи цепочки идут только вперёд.
  */
 lemma chain_forward_secrecy:
-  "All cid m x #i #j. Sent(cid, m, x) @ #i & K(m) @ #j ==>
-      (Ex #t. RevStart(cid) @ #t)
-    | (Ex c #t. RevSend(cid, c) @ #t & #t < #i)
-    | (Ex c #t. RevRecv(cid, c) @ #t & not (Ex #u. RecvUse(cid, x) @ #u & #u < #t))
-    | (Ex #t. RevSkip(cid, x) @ #t)"
+  "All c m %n #i #j. Sent(c, m, %n) @ #i & K(m) @ #j ==>
+      (Ex #t. RevStart(c) @ #t)
+    | (Ex %k #t. RevSend(c, %k) @ #t & (%k << %n | %k = %n))
+    | (Ex %k #t. RevRecv(c, %k) @ #t & (%k << %n | %k = %n))
+    | (Ex #t. RevSkip(c, %n) @ #t)"
 
 end

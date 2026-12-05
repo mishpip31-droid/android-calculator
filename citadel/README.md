@@ -64,6 +64,8 @@ sha256sum build/distributions/citadel.zip             # совпадёт с SHA-
 FUZZ_ITERATIONS=100000 ./gradlew test --tests citadel.FuzzTest   # долгий фаззинг
 tamarin-prover --prove formal/citadel_init.spthy                  # формальные модели (нужен Tamarin)
 tamarin-prover --prove formal/citadel_ratchet.spthy
+tamarin-prover --prove formal/citadel_bundle.spthy
+tamarin-prover --prove formal/citadel_chain.spthy
 ./gradlew bundle      # build/distributions/citadel.zip — архив как выше
 ```
 
