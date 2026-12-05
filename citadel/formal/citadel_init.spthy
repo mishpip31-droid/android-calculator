@@ -87,6 +87,7 @@ rule Alice_Start:
     ]
   --[ AliceSent($A, $B, k0, ~m)
     , AliceKeys($B, ~x1, ~x2, ~x3, ~x4, ~x5, ~x6, spkpub, opkpub)
+    , AliceSigned($A, $B, hdr, k0)
     , Neq($A, $B)
     ]->
     [ Out(<hdr, senc(<$A, sign(tbs, as1), sign(tbs, as2), sign(tbs, as3), ~m>, k0)>) ]
@@ -110,6 +111,7 @@ rule Bob_Accept:
     , Eq(verify(g2, tbs, psa2), true)
     , Eq(verify(g3, tbs, psa3), true)
     , BobAccept($B, A, k0, m, ~spk, ~opk)
+    , BobSig(A, hdr)
     , UseOpk($B, ~opk)
     ]->
     [ ]
@@ -160,6 +162,20 @@ lemma x6_secret [reuse]:
   "All B x1 x2 x3 x4 x5 x6 sp op #i #j.
       AliceKeys(B, x1, x2, x3, x4, x5, x6, sp, op) @ #i & K(x6) @ #j
     ==> Ex opk #r. RevOpk(B, opk) @ #r & op = pk(opk)"
+
+/* Каждая подпись по отдельности: принятую подпись A под заголовком создала сама A,
+   либо противник украл именно этот ключ подписи. */
+lemma sig1_origin [reuse]:
+  "All A h #i. BobSig(A, h) @ #i ==>
+      (Ex B k #j. AliceSigned(A, B, h, k) @ #j & #j < #i) | (Ex #r. RevSig1(A) @ #r)"
+
+lemma sig2_origin [reuse]:
+  "All A h #i. BobSig(A, h) @ #i ==>
+      (Ex B k #j. AliceSigned(A, B, h, k) @ #j & #j < #i) | (Ex #r. RevSig2(A) @ #r)"
+
+lemma sig3_origin [reuse]:
+  "All A h #i. BobSig(A, h) @ #i ==>
+      (Ex B k #j. AliceSigned(A, B, h, k) @ #j & #j < #i) | (Ex #r. RevSig3(A) @ #r)"
 
 /* Модель рабочая: честная переписка возможна без единой кражи. */
 lemma executable:

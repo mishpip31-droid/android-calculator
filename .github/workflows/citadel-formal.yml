@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lemma: [executable, x1_secret, x2_secret, x3_secret, x4_secret, x5_secret, x6_secret,
+        lemma: [executable, x1_secret, x2_secret, x3_secret, x4_secret, x5_secret, x6_secret, sig1_origin, sig2_origin, sig3_origin,
                 initiator_authentication, message_authentication, init_key_secrecy]
     env:
       TAMARIN_VERSION: "1.10.0"
