@@ -86,6 +86,7 @@ rule Alice_Start:
     , Fr(~x1), Fr(~x2), Fr(~x3), Fr(~x4), Fr(~x5), Fr(~x6), Fr(~m)
     ]
   --[ AliceSent($A, $B, k0, ~m)
+    , AliceKeys($B, ~x1, ~x2, ~x3, ~x4, ~x5, ~x6, spkpub, opkpub)
     , Neq($A, $B)
     ]->
     [ Out(<hdr, senc(<$A, sign(tbs, as1), sign(tbs, as2), sign(tbs, as3), ~m>, k0)>) ]
@@ -130,6 +131,36 @@ restriction OnlyOnce:
 
 /* ---------- Свойства ---------- */
 
+
+/* ---------- Вспомогательные леммы (доказываются первыми и используются дальше) ---------- */
+
+/* Секрет каждого замка знает только тот, кто украл ключ именно этого замка. */
+lemma x1_secret [reuse]:
+  "All B x1 x2 x3 x4 x5 x6 sp op #i #j.
+      AliceKeys(B, x1, x2, x3, x4, x5, x6, sp, op) @ #i & K(x1) @ #j ==> Ex #r. RevKem1(B) @ #r"
+
+lemma x2_secret [reuse]:
+  "All B x1 x2 x3 x4 x5 x6 sp op #i #j.
+      AliceKeys(B, x1, x2, x3, x4, x5, x6, sp, op) @ #i & K(x2) @ #j ==> Ex #r. RevKem2(B) @ #r"
+
+lemma x3_secret [reuse]:
+  "All B x1 x2 x3 x4 x5 x6 sp op #i #j.
+      AliceKeys(B, x1, x2, x3, x4, x5, x6, sp, op) @ #i & K(x3) @ #j ==> Ex #r. RevKem3(B) @ #r"
+
+lemma x4_secret [reuse]:
+  "All B x1 x2 x3 x4 x5 x6 sp op #i #j.
+      AliceKeys(B, x1, x2, x3, x4, x5, x6, sp, op) @ #i & K(x4) @ #j ==> Ex #r. RevKem4(B) @ #r"
+
+lemma x5_secret [reuse]:
+  "All B x1 x2 x3 x4 x5 x6 sp op #i #j.
+      AliceKeys(B, x1, x2, x3, x4, x5, x6, sp, op) @ #i & K(x5) @ #j
+    ==> Ex spk #r. RevSpk(B, spk) @ #r & sp = pk(spk)"
+
+lemma x6_secret [reuse]:
+  "All B x1 x2 x3 x4 x5 x6 sp op #i #j.
+      AliceKeys(B, x1, x2, x3, x4, x5, x6, sp, op) @ #i & K(x6) @ #j
+    ==> Ex opk #r. RevOpk(B, opk) @ #r & op = pk(opk)"
+
 /* Модель рабочая: честная переписка возможна без единой кражи. */
 lemma executable:
   exists-trace
@@ -140,6 +171,15 @@ lemma executable:
     & not (Ex X #r. RevSig1(X) @ #r) & not (Ex X #r. RevSig2(X) @ #r)
     & not (Ex X #r. RevSig3(X) @ #r)
     & not (Ex X s #r. RevSpk(X, s) @ #r) & not (Ex X o #r. RevOpk(X, o) @ #r)"
+
+/* Подлинность отправителя: B принял «от A» — значит A действительно отправила это сообщение B. */
+lemma initiator_authentication [reuse]:
+  "All A B k m spk opk #i.
+      BobAccept(B, A, k, m, spk, opk) @ #i
+    ==>
+      (Ex #j. AliceSent(A, B, k, m) @ #j & #j < #i)
+    | (Ex #x #y #z. RevSig1(A) @ #x & RevSig2(A) @ #y & RevSig3(A) @ #z)"
+
 
 /*
  * Секретность ключа первого сообщения. Противник узнаёт K0, только если
@@ -155,13 +195,5 @@ lemma init_key_secrecy:
             RevKem1(B) @ #a & RevKem2(B) @ #b & RevKem3(B) @ #c & RevKem4(B) @ #d
           & RevSpk(B, spk) @ #e & RevOpk(B, opk) @ #f & #f < #i)
       | (Ex #x #y #z. RevSig1(A) @ #x & RevSig2(A) @ #y & RevSig3(A) @ #z) )"
-
-/* Подлинность отправителя: B принял «от A» — значит A действительно отправила это сообщение B. */
-lemma initiator_authentication:
-  "All A B k m spk opk #i.
-      BobAccept(B, A, k, m, spk, opk) @ #i
-    ==>
-      (Ex #j. AliceSent(A, B, k, m) @ #j & #j < #i)
-    | (Ex #x #y #z. RevSig1(A) @ #x & RevSig2(A) @ #y & RevSig3(A) @ #z)"
 
 end
