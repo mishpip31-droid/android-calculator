@@ -43,7 +43,9 @@ rule Init:
     [ Fr(~sid), Fr(~root), Fr(~a), Fr(~b), Fr(~ss) ]
   --[ Init(~sid), NewKey(~a), NewKey(~b), Encap(~ss, pk(~a)), ChainKey(kc(x), ~ss, pk(~a)) ]->
     [ Wait(~sid, 'A', ~root, ~a)                       /* корень A — kr(~root); ждёт ответа */
+    , !WaitLeak(~sid, 'A', ~root, ~a)
     , Ready(~sid, 'B', x, ~b, ~ss, pk(~a))             /* B уже сделал шаг (newSendChain) */
+    , !ReadyLeak(~sid, 'B', x, ~b)
     , !Root(~sid, ~root)
     , Out(pk(~a))
     ]
@@ -54,8 +56,9 @@ rule Reveal_Root: [ !Root(sid, ~r) ] --[ RevRoot(sid) ]-> [ Out(kr(~r)) ]
 
 rule Send:
     [ Ready(sid, P, x, ~sk, ~ss, tg), Fr(~m) ]
-  --[ Sent(sid, P, ~m, pk(~sk), kr(x), tg), SentKey(~m, kc(x), tg) ]->
+  --[ Sent(sid, P, ~m, pk(~sk), kr(x), tg), SentKey(~m, kc(x), tg), UseReady(pk(~sk)) ]->
     [ Wait(sid, P, x, ~sk)                       /* ключ сообщения kc(x) уничтожен */
+    , !WaitLeak(sid, P, x, ~sk)
     , Out(<pk(~sk), aenc(~ss, tg), senc(~m, kc(x))>) ]
 
 /* ---------- Ход: приём и сразу новый свой шаг ---------- */
@@ -68,29 +71,34 @@ rule Recv:
     x2 = <kr(x1), ~ss2, ct2, pk(~n)>
   in
     [ Wait(sid, P, xr, ~sk), In(<px, ct, senc(m, kc(x1))>), Fr(~ss2), Fr(~n) ]
-  --[ Recv(sid, P, m, px, kr(x2)), NewKey(~n), Encap(~ss2, px), ChainKey(kc(x2), ~ss2, px) ]->
-    [ Ready(sid, P, x2, ~n, ~ss2, px) ]     /* общий секрет в коде стирается; здесь он нужен
+  --[ Recv(sid, P, m, px, kr(x2)), NewKey(~n), Encap(~ss2, px), ChainKey(kc(x2), ~ss2, px)
+    , UseWait(pk(~sk)) ]->
+    [ Ready(sid, P, x2, ~n, ~ss2, px), !ReadyLeak(sid, P, x2, ~n) ]     /* общий секрет в коде стирается; здесь он нужен
                                                только чтобы собрать шифротекст при отправке */
 
-/* ---------- Кража состояния (в любой момент) ---------- */
+/* ---------- Кража состояния ---------- */
 
+/*
+ * Украсть состояние можно в любой момент, пока оно есть (ограничения ниже: до того, как
+ * сторона перешла к следующему шагу и стёрла его). Правила кражи читают отдельный постоянный
+ * факт и не трогают само состояние — иначе доказатель бесконечно перебирает
+ * «украл → вернул → украл …».
+ */
 rule Reveal_Wait:
-    [ Wait(sid, P, xr, ~sk) ]
+    [ !WaitLeak(sid, P, xr, ~sk) ]
   --[ RevWait(sid, P, pk(~sk)), RevKey(pk(~sk)) ]->
-    [ Wait(sid, P, xr, ~sk), Out(<kr(xr), ~sk>) ]
+    [ Out(<kr(xr), ~sk>) ]
 
 rule Reveal_Ready:
-    [ Ready(sid, P, x, ~sk, ~ss, tg) ]
+    [ !ReadyLeak(sid, P, x, ~sk) ]
   --[ RevReady(sid, P, pk(~sk), kr(x)), RevKey(pk(~sk)), RevMk(kc(x)) ]->
-    [ Ready(sid, P, x, ~sk, ~ss, tg), Out(<kr(x), kc(x), ~sk>) ]
+    [ Out(<kr(x), kc(x), ~sk>) ]
 
-/* Одно и то же состояние крадётся не более одного раза: повторная кража ничего не добавляет,
-   а без этого доказатель перебирает бесконечные «украл → украл ещё раз». */
-restriction OnceWait:
-  "All s p k #i #j. RevWait(s, p, k) @ #i & RevWait(s, p, k) @ #j ==> #i = #j"
+restriction WaitDeleted:
+  "All s p k #i #j. RevWait(s, p, k) @ #i & UseWait(k) @ #j ==> #i < #j"
 
-restriction OnceReady:
-  "All s p k r #i #j. RevReady(s, p, k, r) @ #i & RevReady(s, p, k, r) @ #j ==> #i = #j"
+restriction ReadyDeleted:
+  "All s p k r #i #j. RevReady(s, p, k, r) @ #i & UseReady(k) @ #j ==> #i < #j"
 
 /* ---------- Вспомогательные леммы ---------- */
 
