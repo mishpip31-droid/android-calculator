@@ -78,31 +78,47 @@ restriction RecvDeleted:
 restriction SkipDeleted:
   "All cid x #i #j. RevSkip(cid, x) @ #i & SkipUse(cid, x) @ #j ==> #i < #j"
 
-/* ---------- Свойства ---------- */
+/* ---------- Вспомогательные леммы ---------- */
 
-/* Модель рабочая: три сообщения, второе приходит последним (пропуск и приём из пропущенных). */
-lemma executable:
-  exists-trace
-  "Ex cid m1 m2 m3 c1 c2 c3 #a #b #c #d #e #f.
-      Sent(cid, m1, c1) @ #a & Sent(cid, m2, c2) @ #b & Sent(cid, m3, c3) @ #c
-    & Recv(cid, m1) @ #d & Recv(cid, m3) @ #e & Recv(cid, m2) @ #f
-    & #a < #b & #b < #c & #d < #e & #e < #f
-    & not (Ex x #r. RevStart(x) @ #r) & not (Ex x k #r. RevSend(x, k) @ #r)
-    & not (Ex x k #r. RevRecv(x, k) @ #r) & not (Ex x k #r. RevSkip(x, k) @ #r)"
+/* Получатель идёт по цепочке только вперёд: ключ ckf(x) он использует после x. */
+lemma recv_order [reuse]:
+  "All cid x #j. RecvUse(cid, ckf(x)) @ #j ==> Ex #i. RecvUse(cid, x) @ #i & #i < #j"
 
 /*
- * Прямая секретность внутри хода. Сообщение раскрывается только если украдено:
+ * Ключ цепочки, которым отправитель зашифровал сообщение, знает только тот, кто украл
+ * начало цепочки, состояние отправителя ДО этого сообщения или состояние получателя ДО того,
+ * как получатель дошёл до этого ключа. Доказывается по индукции вдоль цепочки.
+ */
+lemma chain_key_secret [use_induction, reuse]:
+  "All cid x #i #j. SendUse(cid, x) @ #i & K(ckf(x)) @ #j ==>
+      (Ex #t. RevStart(cid) @ #t)
+    | (Ex c #t. RevSend(cid, c) @ #t & #t < #i)
+    | (Ex c #t. RevRecv(cid, c) @ #t & not (Ex #u. RecvUse(cid, x) @ #u & #u < #t))"
+
+/* ---------- Свойства ---------- */
+
+/* Модель рабочая: два сообщения, второе приходит первым (пропуск и приём из пропущенных). */
+lemma executable:
+  exists-trace
+  "Ex cid m1 m2 x1 x2 #a #b #d #e.
+      Sent(cid, m1, x1) @ #a & Sent(cid, m2, x2) @ #b & #a < #b
+    & Recv(cid, m2) @ #d & Recv(cid, m1) @ #e & #d < #e
+    & not (Ex y #r. RevStart(y) @ #r) & not (Ex y k #r. RevSend(y, k) @ #r)
+    & not (Ex y k #r. RevRecv(y, k) @ #r) & not (Ex y k #r. RevSkip(y, k) @ #r)"
+
+/*
+ * Прямая секретность внутри хода. Сообщение раскрывается, только если украдено:
  *  - начало цепочки (это уже свойство citadel_ratchet), или
  *  - состояние отправителя ДО отправки этого сообщения, или
- *  - состояние получателя ДО приёма этого сообщения, или
+ *  - состояние получателя ДО того, как он дошёл до этого сообщения, или
  *  - сохранённый ключ именно этого пропущенного сообщения (пока оно не принято).
  * Кража после отправки и после приёма не помогает: ключи цепочки идут только вперёд.
  */
-lemma chain_forward_secrecy [use_induction]:
+lemma chain_forward_secrecy:
   "All cid m x #i #j. Sent(cid, m, x) @ #i & K(m) @ #j ==>
       (Ex #t. RevStart(cid) @ #t)
     | (Ex c #t. RevSend(cid, c) @ #t & #t < #i)
-    | (Ex c #t. RevRecv(cid, c) @ #t & not (Ex #r. Recv(cid, m) @ #r & #r < #t))
+    | (Ex c #t. RevRecv(cid, c) @ #t & not (Ex #u. RecvUse(cid, x) @ #u & #u < #t))
     | (Ex #t. RevSkip(cid, x) @ #t)"
 
 end

@@ -26,7 +26,8 @@ jobs:
                 ratchet/chain_key_secret, ratchet/message_secret,
                 ratchet/forward_secrecy, ratchet/post_compromise_security,
                 bundle/executable, bundle/bundle_authentication, bundle/prekey_secrets,
-                chain/executable, chain/chain_forward_secrecy]
+                chain/executable, chain/recv_order, chain/chain_key_secret,
+                chain/chain_forward_secrecy]
     env:
       TAMARIN_VERSION: "1.10.0"
       # Контрольная сумма официального архива: другой файл — проверка остановится.
