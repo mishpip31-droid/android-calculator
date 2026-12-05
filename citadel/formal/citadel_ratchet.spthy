@@ -15,7 +15,7 @@
  *  - заголовки открыты (в коде зашифрованы): противник видит больше;
  *  - начальный корень — свежий секрет (его секретность доказана в citadel_init.spthy),
  *    но противник может его украсть (RevRoot);
- *  - состояние любой стороны можно украсть в любой момент, не раз за сессию.
+ *  - состояние любой стороны можно украсть в любой момент.
  *
  * Запуск:  tamarin-prover --prove citadel_ratchet.spthy
  */
@@ -30,53 +30,60 @@ functions: kr/1, kc/1
 
 /* ---------- Начало: общий корень после citadel_init ---------- */
 
+/*
+ * Форма состояния задана явно: корень — всегда kr(…), ключ сообщений — kc(…), секрет пары —
+ * свежее значение, шифротекст — aenc(…). Иначе доказатель не знает, что лежит в украденном
+ * состоянии, и бесконечно перебирает варианты его разбора.
+ */
 rule Init:
   let
+    r0 = kr(~root)
     ct = aenc(~ss, pk(~a))
-    x = <~root, ~ss, ct, pk(~b)>
+    x = <r0, ~ss, ct, pk(~b)>
   in
     [ Fr(~sid), Fr(~root), Fr(~a), Fr(~b), Fr(~ss) ]
-  --[ Init(~sid), NewKey(~a), NewKey(~b), Encap(~ss, pk(~a)) ]->
-    [ Wait(~sid, 'A', ~root, ~a)                                  /* A ждёт ответа на своём ключе */
-    , Ready(~sid, 'B', kr(x), kc(x), ~b, pk(~b), ct, pk(~a))     /* B уже сделал шаг (newSendChain) */
+  --[ Init(~sid), NewKey(~a), NewKey(~b), Encap(~ss, pk(~a)), ChainKey(kc(x), ~ss) ]->
+    [ Wait(~sid, 'A', r0, ~a)                                         /* A ждёт ответа на своём ключе */
+    , Ready(~sid, 'B', kr(x), kc(x), ~b, ~ss, pk(~a))                 /* B уже сделал шаг (newSendChain) */
     , !Root(~sid, ~root)
     , Out(pk(~a))
     ]
 
-rule Reveal_Root: [ !Root(sid, r) ] --[ RevRoot(sid) ]-> [ Out(r) ]
+rule Reveal_Root: [ !Root(sid, ~r) ] --[ RevRoot(sid) ]-> [ Out(~r) ]
 
 /* ---------- Ход: отправка ---------- */
 
 rule Send:
-    [ Ready(sid, P, rt, mk, sk, pub, ct, tg), Fr(~m) ]
-  --[ Sent(sid, P, ~m, pub, rt, tg) ]->
-    [ Wait(sid, P, rt, sk)                      /* ключ сообщения mk уничтожен */
-    , Out(<pub, ct, senc(~m, mk)>) ]
+    [ Ready(sid, P, kr(xr), kc(xc), ~sk, ~ss, tg), Fr(~m) ]
+  --[ Sent(sid, P, ~m, pk(~sk), kr(xr), tg), SentKey(~m, kc(xc)) ]->
+    [ Wait(sid, P, kr(xr), ~sk)                 /* ключ сообщения уничтожен */
+    , Out(<pk(~sk), aenc(~ss, tg), senc(~m, kc(xc))>) ]
 
 /* ---------- Ход: приём и сразу новый свой шаг ---------- */
 
 rule Recv:
   let
-    ct = aenc(ss, pk(sk))
-    x1 = <rt, ss, ct, px>
+    ct = aenc(ss, pk(~sk))
+    x1 = <kr(xr), ss, ct, px>
     ct2 = aenc(~ss2, px)
     x2 = <kr(x1), ~ss2, ct2, pk(~n)>
   in
-    [ Wait(sid, P, rt, sk), In(<px, ct, senc(m, kc(x1))>), Fr(~ss2), Fr(~n) ]
-  --[ Recv(sid, P, m, px, kr(x2)), NewKey(~n), Encap(~ss2, px) ]->
-    [ Ready(sid, P, kr(x2), kc(x2), ~n, pk(~n), ct2, px) ]
+    [ Wait(sid, P, kr(xr), ~sk), In(<px, ct, senc(m, kc(x1))>), Fr(~ss2), Fr(~n) ]
+  --[ Recv(sid, P, m, px, kr(x2)), NewKey(~n), Encap(~ss2, px), ChainKey(kc(x2), ~ss2) ]->
+    [ Ready(sid, P, kr(x2), kc(x2), ~n, ~ss2, px) ]     /* общий секрет в коде стирается; здесь
+                                                          он нужен только чтобы собрать шифротекст */
 
-/* ---------- Кража состояния (в любой момент, сколько угодно раз) ---------- */
+/* ---------- Кража состояния (в любой момент) ---------- */
 
 rule Reveal_Wait:
-    [ Wait(sid, P, rt, sk) ]
-  --[ RevWait(sid, P, pk(sk)), RevKey(pk(sk)) ]->
-    [ Wait(sid, P, rt, sk), Out(<rt, sk>) ]
+    [ Wait(sid, P, kr(xr), ~sk) ]
+  --[ RevWait(sid, P, pk(~sk)), RevKey(pk(~sk)) ]->
+    [ Wait(sid, P, kr(xr), ~sk), Out(<kr(xr), ~sk>) ]
 
 rule Reveal_Ready:
-    [ Ready(sid, P, rt, mk, sk, pub, ct, tg) ]
-  --[ RevReady(sid, P, pub, rt), RevKey(pub) ]->
-    [ Ready(sid, P, rt, mk, sk, pub, ct, tg), Out(<rt, mk, sk>) ]
+    [ Ready(sid, P, kr(xr), kc(xc), ~sk, ~ss, tg) ]
+  --[ RevReady(sid, P, pk(~sk), kr(xr)), RevKey(pk(~sk)), RevMk(kc(xc)) ]->
+    [ Ready(sid, P, kr(xr), kc(xc), ~sk, ~ss, tg), Out(<kr(xr), kc(xc), ~sk>) ]
 
 /* Одно и то же состояние крадётся не более одного раза: повторная кража ничего не добавляет,
    а без этого доказатель перебирает бесконечные «украл → украл ещё раз». */
@@ -97,6 +104,16 @@ lemma encap_secret [reuse]:
   "All ss tg #i #j. Encap(ss, tg) @ #i & K(ss) @ #j ==>
       (Ex #r. RevKey(tg) @ #r) | (not (Ex sk #n. NewKey(sk) @ #n & tg = pk(sk)))"
 
+/* Сообщение читает только тот, кто знает его ключ (ключ после отправки уничтожен). */
+lemma message_needs_key [reuse]:
+  "All m mk #i #j. SentKey(m, mk) @ #i & K(m) @ #j ==> Ex #r. K(mk) @ #r"
+
+/* Ключ сообщений хода зависит от свежего общего секрета этого хода: без него — только кража
+   готового ключа из состояния. Прошлые ключи и корни для этого не нужны. */
+lemma chain_key_needs_secret [reuse]:
+  "All mk ss #i #j. ChainKey(mk, ss) @ #i & K(mk) @ #j ==>
+      (Ex #r. K(ss) @ #r) | (Ex #r. RevMk(mk) @ #r)"
+
 /* ---------- Свойства ---------- */
 
 /* Модель рабочая: три хода подряд (A ← B → A → B) без единой кражи. */
@@ -109,18 +126,17 @@ lemma executable:
     & not (Ex s #r. RevRoot(s) @ #r) & not (Ex k #r. RevKey(k) @ #r)"
 
 /*
- * Прямая секретность: кража состояния ПОСЛЕ отправки не открывает сообщение. Исключение —
- * ключ получателя, на который оно зашифровано, пока сообщение ещё не принято (после приёма
- * этот ключ уничтожен).
+ * Прямая секретность и независимость от прошлого: сообщение, зашифрованное на честный ключ
+ * собеседника tg, раскрывается только кражей ключа tg (он уничтожается при приёме) или кражей
+ * состояния отправителя до отправки. Кража чего угодно ПОСЛЕ отправки (кроме ещё не
+ * использованного tg) и кража любых прошлых корней и состояний не помогают.
  */
 lemma forward_secrecy:
-  "All sid P m pub rt tg #i #j.
-      Sent(sid, P, m, pub, rt, tg) @ #i & K(m) @ #j
+  "All sid P m pub rt tg sk #i #j #n.
+      Sent(sid, P, m, pub, rt, tg) @ #i & K(m) @ #j & NewKey(sk) @ #n & tg = pk(sk)
     ==>
-      (Ex Q k #t. RevWait(sid, Q, k) @ #t & #t < #i)
-    | (Ex Q k r #t. RevReady(sid, Q, k, r) @ #t & #t < #i)
-    | (Ex #t. RevRoot(sid) @ #t & #t < #i)
-    | (Ex #t. RevKey(tg) @ #t)"
+      (Ex #t. RevKey(tg) @ #t)
+    | (Ex #t. RevReady(sid, P, pub, rt) @ #t & #t < #i)"
 
 /*
  * Самоизлечение (post-compromise security): даже если раньше украдено ВСЁ — начальный корень

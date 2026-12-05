@@ -22,6 +22,7 @@ jobs:
                 init/x5_secret, init/x6_secret, init/sig1_origin, init/sig2_origin, init/sig3_origin,
                 init/initiator_authentication, init/message_authentication, init/init_key_secrecy,
                 ratchet/executable, ratchet/ratchet_key_secret, ratchet/encap_secret,
+                ratchet/message_needs_key, ratchet/chain_key_needs_secret,
                 ratchet/forward_secrecy, ratchet/post_compromise_security]
     env:
       TAMARIN_VERSION: "1.10.0"
@@ -55,7 +56,7 @@ jobs:
           file="${{ matrix.lemma }}"; file="${file%%/*}"; lemma="${{ matrix.lemma }}"; lemma="${lemma#*/}"
           echo "LEMMA=$lemma" >> "$GITHUB_ENV"
           timeout 20m ./tamarin-prover --prove="$lemma" --derivcheck-timeout=300 \
-            "citadel/formal/citadel_${file}.spthy" +RTS -N -RTS > proof.log 2>&1
+            "citadel/formal/citadel_${file}.spthy" +RTS -N -M12G -RTS > proof.log 2>&1
           code=$?
           set -e
           echo "----- summary -----"
