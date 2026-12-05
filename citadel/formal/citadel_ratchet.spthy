@@ -41,7 +41,7 @@ rule Init:
     x = <kr(~root), ~ss, ct, pk(~b)>
   in
     [ Fr(~sid), Fr(~root), Fr(~a), Fr(~b), Fr(~ss) ]
-  --[ Init(~sid), NewKey(~a), NewKey(~b), Encap(~ss, pk(~a)), ChainKey(kc(x), ~ss) ]->
+  --[ Init(~sid), NewKey(~a), NewKey(~b), Encap(~ss, pk(~a)), ChainKey(kc(x), ~ss, pk(~a)) ]->
     [ Wait(~sid, 'A', ~root, ~a)                       /* корень A — kr(~root); ждёт ответа */
     , Ready(~sid, 'B', x, ~b, ~ss, pk(~a))             /* B уже сделал шаг (newSendChain) */
     , !Root(~sid, ~root)
@@ -54,7 +54,7 @@ rule Reveal_Root: [ !Root(sid, ~r) ] --[ RevRoot(sid) ]-> [ Out(kr(~r)) ]
 
 rule Send:
     [ Ready(sid, P, x, ~sk, ~ss, tg), Fr(~m) ]
-  --[ Sent(sid, P, ~m, pk(~sk), kr(x), tg), SentKey(~m, kc(x)) ]->
+  --[ Sent(sid, P, ~m, pk(~sk), kr(x), tg), SentKey(~m, kc(x), tg) ]->
     [ Wait(sid, P, x, ~sk)                       /* ключ сообщения kc(x) уничтожен */
     , Out(<pk(~sk), aenc(~ss, tg), senc(~m, kc(x))>) ]
 
@@ -68,7 +68,7 @@ rule Recv:
     x2 = <kr(x1), ~ss2, ct2, pk(~n)>
   in
     [ Wait(sid, P, xr, ~sk), In(<px, ct, senc(m, kc(x1))>), Fr(~ss2), Fr(~n) ]
-  --[ Recv(sid, P, m, px, kr(x2)), NewKey(~n), Encap(~ss2, px), ChainKey(kc(x2), ~ss2) ]->
+  --[ Recv(sid, P, m, px, kr(x2)), NewKey(~n), Encap(~ss2, px), ChainKey(kc(x2), ~ss2, px) ]->
     [ Ready(sid, P, x2, ~n, ~ss2, px) ]     /* общий секрет в коде стирается; здесь он нужен
                                                только чтобы собрать шифротекст при отправке */
 
@@ -103,15 +103,18 @@ lemma encap_secret [reuse]:
   "All ss tg #i #j. Encap(ss, tg) @ #i & K(ss) @ #j ==>
       (Ex #r. RevKey(tg) @ #r) | (not (Ex sk #n. NewKey(sk) @ #n & tg = pk(sk)))"
 
-/* Сообщение читает только тот, кто знает его ключ (ключ после отправки уничтожен). */
-lemma message_needs_key [reuse]:
-  "All m mk #i #j. SentKey(m, mk) @ #i & K(m) @ #j ==> Ex #r. K(mk) @ #r"
+/* Ключ сообщений хода узнаёт только тот, кто украл его из состояния отправителя или украл ключ
+   получателя tg (или если tg подставной). Прошлые ключи и корни для этого не нужны. */
+lemma chain_key_secret [reuse]:
+  "All mk ss tg #i #j. ChainKey(mk, ss, tg) @ #i & K(mk) @ #j ==>
+      (Ex #r. RevMk(mk) @ #r) | (Ex #r. RevKey(tg) @ #r)
+    | (not (Ex sk #n. NewKey(sk) @ #n & tg = pk(sk)))"
 
-/* Ключ сообщений хода зависит от свежего общего секрета этого хода: без него — только кража
-   готового ключа из состояния. Прошлые ключи и корни для этого не нужны. */
-lemma chain_key_needs_secret [reuse]:
-  "All mk ss #i #j. ChainKey(mk, ss) @ #i & K(mk) @ #j ==>
-      (Ex #r. K(ss) @ #r) | (Ex #r. RevMk(mk) @ #r)"
+/* То же для самого сообщения: оно зашифровано ключом своего хода, который после отправки уничтожен. */
+lemma message_secret [reuse]:
+  "All m mk tg #i #j. SentKey(m, mk, tg) @ #i & K(m) @ #j ==>
+      (Ex #r. RevMk(mk) @ #r) | (Ex #r. RevKey(tg) @ #r)
+    | (not (Ex sk #n. NewKey(sk) @ #n & tg = pk(sk)))"
 
 /* ---------- Свойства ---------- */
 
@@ -131,11 +134,12 @@ lemma executable:
  * использованного tg) и кража любых прошлых корней и состояний не помогают.
  */
 lemma forward_secrecy:
-  "All sid P m pub rt tg sk #i #j #n.
-      Sent(sid, P, m, pub, rt, tg) @ #i & K(m) @ #j & NewKey(sk) @ #n & tg = pk(sk)
+  "All sid P m mk pub rt tg sk #i #j #n.
+      Sent(sid, P, m, pub, rt, tg) @ #i & SentKey(m, mk, tg) @ #i & K(m) @ #j
+    & NewKey(sk) @ #n & tg = pk(sk)
     ==>
       (Ex #t. RevKey(tg) @ #t)
-    | (Ex #t. RevReady(sid, P, pub, rt) @ #t & #t < #i)"
+    | (Ex #t. RevMk(mk) @ #t & #t < #i)"
 
 /*
  * Самоизлечение (post-compromise security): даже если раньше украдено ВСЁ — начальный корень
@@ -143,11 +147,11 @@ lemma forward_secrecy:
  * не украл: ответ на него снова секретен. Подделка самого сообщения с px не помогает.
  */
 lemma post_compromise_security:
-  "All sid X Y m2 m3 m px rt0 tg0 rt pub tg #s #r #i #j.
+  "All sid X Y m2 m3 m mk px rt0 tg0 rt pub tg #s #r #i #j.
       Sent(sid, X, m2, px, rt0, tg0) @ #s & Recv(sid, Y, m3, px, rt) @ #r
-    & Sent(sid, Y, m, pub, rt, tg) @ #i & K(m) @ #j
+    & Sent(sid, Y, m, pub, rt, tg) @ #i & SentKey(m, mk, tg) @ #i & K(m) @ #j
     ==>
       (Ex #t. RevKey(px) @ #t)
-    | (Ex #t. RevReady(sid, Y, pub, rt) @ #t)"
+    | (Ex #t. RevMk(mk) @ #t & #t < #i)"
 
 end
