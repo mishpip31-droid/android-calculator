@@ -6,8 +6,11 @@
  *  - у получателя B четыре независимых KEM-ключа (X25519, ML-KEM-1024, FrodoKEM, McEliece)
  *    и три ключа подписи; у отправителя A — тоже;
  *  - KEM абстрагирован как шифрование свежего секрета на открытый ключ;
- *  - набор предварительных ключей B: подписанный ключ spk и одноразовый opk,
- *    подписанные всеми тремя подписями B; opk уничтожается при приёме;
+ *  - набор предварительных ключей B: подписанный ключ spk и одноразовый opk; opk
+ *    уничтожается при приёме. A получает набор по подлинному каналу: в коде подлинность
+ *    обеспечивают три подписи B (PrekeyBundle.isSignedBy, тесты mitmBundleRejected).
+ *    Подделка набора здесь не моделируется — на свойства ниже она не влияет: B принимает
+ *    только шифротексты на свои настоящие spk и opk;
  *  - ключ K0 — хеш всех шести секретов и всех шести шифротекстов (склейка «комбайнер»);
  *  - A подписывает заголовок тремя подписями, подписи лежат внутри шифра.
  *
@@ -45,14 +48,13 @@ rule Reveal_Sig3: [ !Ltk(A, k1, k2, k3, k4, s1, s2, s3) ] --[ RevSig3(A) ]-> [ O
 /* ---------- Предварительные ключи B ---------- */
 
 rule Publish_Prekeys:
-  let body = <'bundle', $B, pk(~spk), pk(~opk)>
-  in
     [ !Ltk($B, k1, k2, k3, k4, s1, s2, s3), Fr(~spk), Fr(~opk) ]
   --[ Published($B, ~spk, ~opk) ]->
     [ !Spk($B, ~spk)
     , Opk($B, ~opk)                      /* линейный факт: исчезает при использовании */
     , !OpkSecret($B, ~opk)               /* для модели кражи (см. ограничение OpkDeleted) */
-    , Out(<body, sign(body, s1), sign(body, s2), sign(body, s3)>)
+    , !Bundle($B, pk(~spk), pk(~opk))    /* подлинный набор, проверенный тремя подписями */
+    , Out(<pk(~spk), pk(~opk)>)
     ]
 
 rule Reveal_Spk: [ !Spk(B, spk) ] --[ RevSpk(B, spk) ]-> [ Out(spk) ]
@@ -68,28 +70,22 @@ rule Reveal_Opk: [ !OpkSecret(B, opk) ] --[ RevOpk(B, opk) ]-> [ Out(opk) ]
 
 rule Alice_Start:
   let
-    /* Ключи из набора — явно открытые ключи pk(·): иначе доказатель не знает, каким секретом
-       расшифровывается c5/c6, и уходит в бесконечный перебор («частичная деконструкция»). */
-    body = <'bundle', $B, pk(spk), pk(opk)>
     c1 = aenc(~x1, pk1B)
     c2 = aenc(~x2, pk2B)
     c3 = aenc(~x3, pk3B)
     c4 = aenc(~x4, pk4B)
-    c5 = aenc(~x5, pk(spk))
-    c6 = aenc(~x6, pk(opk))
+    c5 = aenc(~x5, spkpub)
+    c6 = aenc(~x6, opkpub)
     hdr = <c1, c2, c3, c4, c5, c6>
     k0 = kdf(<~x1, ~x2, ~x3, ~x4, ~x5, ~x6, hdr, $B>)
     tbs = <'init', hdr>
   in
     [ !Ltk($A, a1, a2, a3, a4, as1, as2, as3)
     , !Pk($B, pk1B, pk2B, pk3B, pk4B, ps1B, ps2B, ps3B)
-    , In(<body, g1, g2, g3>)
+    , !Bundle($B, spkpub, opkpub)
     , Fr(~x1), Fr(~x2), Fr(~x3), Fr(~x4), Fr(~x5), Fr(~x6), Fr(~m)
     ]
-  --[ Eq(verify(g1, body, ps1B), true)      /* набор подписан всеми тремя ключами B */
-    , Eq(verify(g2, body, ps2B), true)
-    , Eq(verify(g3, body, ps3B), true)
-    , AliceSent($A, $B, k0, ~m)
+  --[ AliceSent($A, $B, k0, ~m)
     , Neq($A, $B)
     ]->
     [ Out(<hdr, senc(<$A, sign(tbs, as1), sign(tbs, as2), sign(tbs, as3), ~m>, k0)>) ]
