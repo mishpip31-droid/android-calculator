@@ -68,13 +68,15 @@ rule Reveal_Opk: [ !OpkSecret(B, opk) ] --[ RevOpk(B, opk) ]-> [ Out(opk) ]
 
 rule Alice_Start:
   let
-    body = <'bundle', $B, spkpub, opkpub>
+    /* Ключи из набора — явно открытые ключи pk(·): иначе доказатель не знает, каким секретом
+       расшифровывается c5/c6, и уходит в бесконечный перебор («частичная деконструкция»). */
+    body = <'bundle', $B, pk(spk), pk(opk)>
     c1 = aenc(~x1, pk1B)
     c2 = aenc(~x2, pk2B)
     c3 = aenc(~x3, pk3B)
     c4 = aenc(~x4, pk4B)
-    c5 = aenc(~x5, spkpub)
-    c6 = aenc(~x6, opkpub)
+    c5 = aenc(~x5, pk(spk))
+    c6 = aenc(~x6, pk(opk))
     hdr = <c1, c2, c3, c4, c5, c6>
     k0 = kdf(<~x1, ~x2, ~x3, ~x4, ~x5, ~x6, hdr, $B>)
     tbs = <'init', hdr>
