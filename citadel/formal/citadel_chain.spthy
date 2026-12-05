@@ -34,12 +34,15 @@ rule Start:
     [ Fr(~c) ]
   --[ Start(~c) ]->
     [ SendSt(~c, %1), RecvSt(~c, %1)
-    , !SendLeak(~c, %1), !RecvLeak(~c, %1), !StartLeak(~c) ]
+    , !SendLeak(~c, %1), !RecvLeak(~c, %1), !StartLeak(~c), !Chain(~c) ]
 
 rule Reveal_Start: [ !StartLeak(c) ] --[ RevStart(c) ]-> [ Out(ck(c, %1)) ]
 
-/* Шаг KDF вперёд доступен всем, у кого есть ключ цепочки. Назад — никому. */
-rule Adv_Advance: [ In(ck(c, %n)) ] --[ ]-> [ Out(ck(c, %n %+ %1)) ]
+/*
+ * Шаг KDF вперёд доступен всем, у кого есть ключ цепочки (номер n противник знает всегда).
+ * Назад — никому. !Chain(c) лишь называет цепочку; c противнику не выдаётся.
+ */
+rule Adv_Advance: [ !Chain(c), In(%n), In(ck(c, %n)) ] --[ ]-> [ Out(ck(c, %n %+ %1)) ]
 
 /* ---------- Отправитель: сообщение n шифруется ключом mk(ck_n), затем ck_n стирается ---------- */
 
