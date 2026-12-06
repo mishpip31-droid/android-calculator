@@ -1,0 +1,56 @@
+name: One-time approved artifact cleanup
+on:
+  push:
+    branches: ['ccr-c01c9c06-f3wyv6']
+    paths: ['.github/workflows/cleanup-confirmed-artifacts-20261206.yml']
+permissions:
+  actions: write
+jobs:
+  cleanup:
+    if: github.repository == 'mishpip31-droid/android-calculator' && github.event.head_commit.message == 'Remove only user-approved obsolete build artifacts (2026-12-06)'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Validate exact allowlist, delete only approved artifacts, verify retained builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+          repo = 'mishpip31-droid/android-calculator'
+          assert os.environ['GITHUB_REPOSITORY'] == repo
+          targets = [[47486953271,15919215788,"citadel",10884190],[47486953271,15918494443,"citadel-ubuntu-22.04",10884405],[47486953271,15917904450,"citadel-ubuntu-24.04",10884405],[47487656730,15919650399,"citadel-ubuntu-22.04",10884467],[47487656730,15918773895,"citadel-ubuntu-24.04",10884467],[47487656730,15918654881,"citadel",10884252]]
+          retained = [[47494880981,15922206865,"citadel",11227095],[47494880981,15921344022,"citadel-ubuntu-22.04",11227309],[47494880981,15921289468,"citadel-ubuntu-24.04",11227309]]
+          assert not ({row[1] for row in targets} & {row[1] for row in retained})
+          def api(path, method='GET'):
+              req = urllib.request.Request(
+                  'https://api.github.com/repos/' + repo + '/actions/' + path,
+                  headers={'Authorization': 'Bearer ' + os.environ['GH_TOKEN'],
+                           'Accept': 'application/vnd.github+json',
+                           'X-GitHub-Api-Version': '2022-11-28',
+                           'User-Agent': 'approved-artifact-cleanup'},
+                  method=method)
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  return json.load(resp) if method == 'GET' else resp.status
+          def lookup(row):
+              run, aid, name, size = row
+              result = api(f'runs/{run}/artifacts?per_page=100')
+              assert result['total_count'] <= 100, 'Incomplete result'
+              found = [a for a in result['artifacts'] if a['id'] == aid]
+              if not found: return False
+              assert len(found) == 1
+              artifact = found[0]
+              assert artifact['name'] == name and artifact['size_in_bytes'] == size and not artifact['expired'], f'Metadata mismatch: {aid}'
+              return True
+          # Complete preflight before any destructive operation.
+          assert all(lookup(row) for row in retained), 'Retained build missing; abort'
+          present = [row for row in targets if lookup(row)]
+          removed = 0
+          for run, aid, name, size in present:
+              assert api(f'artifacts/{aid}', 'DELETE') == 204
+              removed += size
+              print(f'DELETED {aid} {name} {size} bytes')
+          assert not any(lookup(row) for row in targets), 'Deletion not verified'
+          assert all(lookup(row) for row in retained), 'Retained build missing after deletion'
+          print(f'VERIFIED {len(present)} deleted, {removed} bytes removed; all retained builds intact')
+          PY
