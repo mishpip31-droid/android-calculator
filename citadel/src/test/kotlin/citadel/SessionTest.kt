@@ -85,6 +85,26 @@ class SessionTest {
         assertTrue(alice.encrypt(ByteArray(300)).size > short.size)
     }
 
+    @Test fun fixedSizeMessagesKeepTheSameLengthAcrossRatchetSteps() {
+        val (alice, bob) = pair()
+        val short = alice.encryptPadded(b("ок"), 4096)
+        assertArrayEquals(b("ок"), bob.decrypt(short))
+        val full = ByteArray(4092) { it.toByte() }
+        val reply = bob.encryptPadded(full, 4096)
+        assertEquals(short.size, reply.size)
+        assertArrayEquals(full, alice.decrypt(reply))
+    }
+
+    @Test fun invalidFixedSizeDoesNotAdvanceTheSession() {
+        val (alice, bob) = pair()
+        val before = alice.encoded
+        assertFails { alice.encryptPadded(ByteArray(0), 0) }
+        assertFails { alice.encryptPadded(ByteArray(0), 257) }
+        assertFails { alice.encryptPadded(ByteArray(253), 256) }
+        assertArrayEquals(before, alice.encoded)
+        assertArrayEquals(ByteArray(0), bob.decrypt(alice.encryptPadded(ByteArray(0), 256)))
+    }
+
     private fun contains(hay: ByteArray, needle: ByteArray): Boolean =
         (0..hay.size - needle.size).any { i -> needle.indices.all { hay[i + it] == needle[it] } }
 

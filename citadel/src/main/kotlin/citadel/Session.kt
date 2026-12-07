@@ -68,7 +68,25 @@ class Session private constructor(private var st: State) {
 
     /** Шифрует очередное сообщение. */
     @Throws(CitadelException::class)
-    fun encrypt(message: ByteArray): ByteArray {
+    fun encrypt(message: ByteArray): ByteArray = encryptPaddedBody(blockPad(message, BLOCK))
+
+    /**
+     * Шифрует сообщение с фиксированной длиной тела. Выбирайте одинаковый размер для всех
+     * сообщений, длину которых нужно скрыть. Размер кратен 256 и включает 4 байта длины.
+     * Получатель открывает пакет обычным [decrypt].
+     */
+    @Throws(CitadelException::class)
+    fun encryptPadded(message: ByteArray, paddedBodySize: Int): ByteArray {
+        if (paddedBodySize < BLOCK || paddedBodySize % BLOCK != 0) {
+            throw CitadelException("Размер тела должен быть положительным и кратным $BLOCK")
+        }
+        if (message.size > paddedBodySize - 4) {
+            throw CitadelException("Сообщение не помещается в тело выбранного размера")
+        }
+        return encryptPaddedBody(blockPad(message, paddedBodySize, fixed = true))
+    }
+
+    private fun encryptPaddedBody(body: ByteArray): ByteArray {
         val s = st
         val ck = s.sendChain ?: throw CitadelException("Сессия ещё не готова к отправке")
         val hk = s.sendHK ?: throw CitadelException("Сессия ещё не готова к отправке")
@@ -79,7 +97,7 @@ class Session private constructor(private var st: State) {
             .u32(s.prevSendN).u32(n).raw(payloadSalt).toByteArray()
         val encHeader = sealHeader(hk, headerPlain)
         val aad = Prim.lp(PREFIX, encHeader)
-        val sealed = Payload.seal(mk, payloadSalt, aad, blockPad(message, BLOCK))
+        val sealed = Payload.seal(mk, payloadSalt, aad, body)
         mk.fill(0)
         ck.fill(0)
         s.sendChain = next
