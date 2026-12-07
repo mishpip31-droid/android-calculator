@@ -103,7 +103,7 @@ jobs:
           name: citadel
           path: dist/citadel.zip*
 
-      # Версия для истории: citadel-v1.0.N (не помечается «последней», чтобы не трогать ссылку калькулятора).
+      # Версия для истории: citadel-v1.0.N (постоянная ссылка обновляется отдельным шагом).
       - name: Publish versioned release
         if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch
         uses: softprops/action-gh-release@v2
